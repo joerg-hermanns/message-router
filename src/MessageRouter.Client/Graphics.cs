@@ -27,9 +27,9 @@ internal static class Art
     public static string LabelOf(Severity s) => s switch
     {
         Severity.Low => "Info",
-        Severity.Medium => "Hinweis",
-        Severity.High => "Wichtig",
-        _ => "KRITISCH",
+        Severity.Medium => "Notice",
+        Severity.High => "Important",
+        _ => "CRITICAL",
     };
 
     /// <summary>LOW: blue circle "i" · MEDIUM: yellow circle "!" · HIGH: orange triangle "!" · CRITICAL: red octagon "!".</summary>

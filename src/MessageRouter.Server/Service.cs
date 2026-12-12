@@ -31,7 +31,7 @@ internal sealed class RouterService : ServiceBase
             try { await host.RunAsync(_cts.Token); }
             catch (Exception ex)
             {
-                host.Log.Error($"Dienst beendet wegen Fehler: {ex}");
+                host.Log.Error($"Service stopped because of an error: {ex}");
                 Stop();
             }
             finally { host.Dispose(); }
@@ -62,7 +62,7 @@ internal static class ServiceControl
     {
         if (action != "status" && !IsAdmin())
         {
-            Console.Error.WriteLine("Bitte als Administrator ausführen.");
+            Console.Error.WriteLine("Please run as administrator.");
             return 5;
         }
         var exe = Environment.ProcessPath!;
@@ -71,8 +71,8 @@ internal static class ServiceControl
             case "install":
             {
                 if (!exe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase))
-                    Console.WriteLine($"Hinweis: {exe} liegt nicht unter 'Program Files'. Der Dienst startet diese Datei mit seinen Rechten – " +
-                                      "legen Sie sie in einen Ordner, den nur Administratoren ändern dürfen.");
+                    Console.WriteLine($"Note: {exe} is not under 'Program Files'. The service runs this file with its rights – " +
+                                      "put it in a folder that only administrators can change.");
                 Admin.Init(dataDir, null);
                 var cfg = ServerConfig.Load(dataDir);
                 var bin = $"\"{exe}\" service-run --data \"{dataDir}\"";
@@ -82,7 +82,7 @@ internal static class ServiceControl
                     : new List<string> { "create", Name, "binPath=", bin, "start=", "auto", "DisplayName=", "Message Router" };
                 if (user != null) { args.AddRange(["obj=", user]); if (password != null) args.AddRange(["password=", password]); }
                 if (Sc([.. args]) != 0) return 1;
-                Sc("description", Name, "Zentraler Dienst für Popup-Kurznachrichten (Message Router).");
+                Sc("description", Name, "Central service for short popup messages (Message Router).");
                 Sc("failure", Name, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/60000");
                 if (user != null) GrantDataDir(dataDir, user);
                 // rules of earlier installations (other port) belong to the same program – remove them first
@@ -92,20 +92,20 @@ internal static class ServiceControl
                           "protocol=UDP", $"localport={cfg.Port}", $"program={exe}", "enable=yes");
                 if (!start)
                 {
-                    Console.WriteLine($"Dienst '{Name}' installiert (UDP {cfg.Port}), nicht gestartet.");
+                    Console.WriteLine($"Service '{Name}' installed (UDP {cfg.Port}), not started.");
                     return 0;
                 }
                 if (Sc("start", Name) != 0) return 1;
-                Console.WriteLine($"Dienst '{Name}' installiert und gestartet (UDP {cfg.Port}).");
+                Console.WriteLine($"Service '{Name}' installed and started (UDP {cfg.Port}).");
                 return 0;
             }
             case "remove":
             {
-                if (!Exists()) { Console.WriteLine("Dienst ist nicht installiert."); return 0; }
+                if (!Exists()) { Console.WriteLine("Service is not installed."); return 0; }
                 StopAndWait();
                 Sc("delete", Name);
                 Netsh("advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
-                Console.WriteLine("Dienst entfernt. Der Datenordner bleibt erhalten: " + dataDir);
+                Console.WriteLine("Service removed. The data folder is kept: " + dataDir);
                 return 0;
             }
             case "start": return Sc("start", Name);
@@ -120,14 +120,14 @@ internal static class ServiceControl
                 }
                 sc.Start();
                 sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-                Console.WriteLine("Dienst neu gestartet.");
+                Console.WriteLine("Service restarted.");
                 return 0;
             }
             case "status":
             {
-                if (!Exists()) { Console.WriteLine("Dienst ist nicht installiert."); return 3; }
+                if (!Exists()) { Console.WriteLine("Service is not installed."); return 3; }
                 using var sc = new ServiceController(Name);
-                Console.WriteLine($"Dienst '{Name}': {sc.Status}");
+                Console.WriteLine($"Service '{Name}': {sc.Status}");
                 return sc.Status == ServiceControllerStatus.Running ? 0 : 3;
             }
             default:
@@ -148,7 +148,7 @@ internal static class ServiceControl
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ServiceProcess.TimeoutException)
         {
-            Console.Error.WriteLine($"Dienst ließ sich nicht anhalten: {ex.Message}");
+            Console.Error.WriteLine($"Service could not be stopped: {ex.Message}");
         }
     }
 
@@ -164,11 +164,11 @@ internal static class ServiceControl
                 System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
                 System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
             di.SetAccessControl(sec);
-            Console.WriteLine($"Dienstkonto {user}: Vollzugriff auf {dataDir} erteilt.");
+            Console.WriteLine($"Service account {user}: full access to {dataDir} granted.");
         }
         catch (Exception ex) when (ex is IdentityNotMappedException or UnauthorizedAccessException or IOException)
         {
-            Console.Error.WriteLine($"Rechte für {user} auf {dataDir} nicht gesetzt ({ex.Message}) – bitte von Hand erteilen.");
+            Console.Error.WriteLine($"Permissions for {user} on {dataDir} not set ({ex.Message}) – please grant them manually.");
         }
     }
 

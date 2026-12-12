@@ -35,7 +35,7 @@ public sealed class ServerConfig
         var path = Path.Combine(dataDir, "server.json");
         var o = JsonConfig.Load(path) ?? new JsonObject();
         var listenStr = o.Str("listen", "::")!;
-        if (!IPAddress.TryParse(listenStr, out var listen)) throw new InvalidDataException($"server.json: listen '{listenStr}' ist keine IP-Adresse");
+        if (!IPAddress.TryParse(listenStr, out var listen)) throw new InvalidDataException($"server.json: listen '{listenStr}' is not an IP address");
         var log = o["logging"] as JsonObject ?? new JsonObject();
         var levelStr = log.Str("level", "INFO")!.ToUpperInvariant();
         var level = levelStr switch
@@ -60,7 +60,7 @@ public sealed class ServerConfig
             LogMaxSizeMb = Math.Max(0, log.Int("maxSizeMb", 5)),
             LogKeep = Math.Max(0, log.Int("keep", 5)),
         };
-        if (cfg.Port is < 1 or > 65535) throw new InvalidDataException("server.json: port muss zwischen 1 und 65535 liegen");
+        if (cfg.Port is < 1 or > 65535) throw new InvalidDataException("server.json: port must be between 1 and 65535");
         if (cfg.OfflineAfterSeconds <= 0) cfg = cfg.With(offlineAfter: cfg.HeartbeatSeconds * 3 + 15);
         return cfg;
     }
@@ -92,8 +92,8 @@ public sealed class ServerConfig
           // Groups: name → members. A member is a UPN, a pattern with * (matches the UPNs of approved clients)
           // or another group "@name". Senders address a group as "@name". Changes apply immediately (no restart).
           "it": ["admin1@hego.intra", "admin2@hego.intra"],
-          "alle": ["*"],
-          "bereitschaft": ["@it", "chef@hego.intra"]
+          "all": ["*"],
+          "oncall": ["@it", "head-of-it@hego.intra"]
         }
         """;
 }

@@ -1,55 +1,55 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    MailRouter Executor -> Message Router: eine Mail (oder einen eigenen Text) als Popup an Benutzer / Gruppen senden.
+    MailRouter Executor -> Message Router: send a mail (or a custom text) as a popup to users / groups.
 
 .DESCRIPTION
-    Für den mailrouter-executor: liest mail.json des Jobs und die Parameter der MailRouter-Regel und ruft mrsend.exe
-    auf. Betreff und Text werden über eine UTF-8-JSON-Datei übergeben (mrsend --message-file) - mehrzeilige Texte,
-    Anführungszeichen, Umlaute und Sonderzeichen kommen so unverändert an. Der Betreff erscheint beim Client in der
-    Titelleiste des Popup-Fensters, darunter Absender, Zeit, Schweregrad und der Text - wie eine kleine Mail.
+    For the mailrouter-executor: reads the job's mail.json and the parameters of the MailRouter rule and calls
+    mrsend.exe. Subject and text are passed in a UTF-8 JSON file (mrsend --message-file) - so multi-line texts,
+    quotes, umlauts and special characters arrive unchanged. On the client the subject appears in the title bar
+    of the popup window, below it sender, time, severity and the text - like a small mail.
 
-    Werte (jeweils die erste vorhandene Quelle gewinnt):
-      Empfänger    -To        | params.to        | MRX_PARAM_TO          (Pflicht: UPN und/oder @Gruppe, mit , oder ; getrennt)
-      Betreff      -Title     | params.title     | Betreff der Mail
-      Text         -Text      | params.text      | Feld "Message" der Regel | Text der Mail (mail.body)
-      Schweregrad  -Severity  | params.severity  | LOW              (LOW, MEDIUM, HIGH, CRITICAL)
-      Anzeigedauer -Timeout   | params.timeout   | 0                (Sekunden; 0 = bis der Benutzer bestätigt)
-      Absender     -From      | params.from      | Absender der Mail (Name <Adresse>)
-      Format       -Format    | params.format    | "markup" bei eigenem Text / Message, sonst "plain" (Mailtext unformatiert)
-      Warten       -Wait      | params.wait      | 0                (Sekunden warten, bis die Nachricht angekommen ist)
-      Kopfzeilen   -MailHeader | params.mail_header | false         (Von / Empfangen / Betreff über den Mailtext setzen)
+    Values (the first available source wins in each case):
+      Recipient    -To        | params.to        | MRX_PARAM_TO          (required: UPN and/or @group, separated by , or ;)
+      Subject      -Title     | params.title     | subject of the mail
+      Text         -Text      | params.text      | field "Message" of the rule | text of the mail (mail.body)
+      Severity     -Severity  | params.severity  | LOW              (LOW, MEDIUM, HIGH, CRITICAL)
+      Display time -Timeout   | params.timeout   | 0                (seconds; 0 = until the user confirms)
+      Sender       -From      | params.from      | sender of the mail (name <address>)
+      Format       -Format    | params.format    | "markup" for custom text / Message, else "plain" (mail text unformatted)
+      Wait         -Wait      | params.wait      | 0                (seconds to wait until the message has been delivered)
+      Header lines -MailHeader | params.mail_header | false         (put From / Received / Subject above the mail text)
 
-    config.yaml des Executors:
+    The executor's config.yaml:
       commands:
         popup:
           powershell: scripts/send-popup.ps1
           args: ["-Json", "{json}"]
           timeout: 60
 
-    In der MailRouter-Regel (Aktion "executor", Befehl "popup"), Extra JSON zum Beispiel:
+    In the MailRouter rule (action "executor", command "popup"), Extra JSON for example:
       {"params": {"to": "@it", "severity": "HIGH", "timeout": "0"}}
-      {"params": {"to": "max.mustermann@hego.de", "title": "Neue Bestellung {searchregex1}",
-                  "text": "**Bestellung eingegangen**\nKunde: {sender}\nBetreff: {subject}", "severity": "MEDIUM", "timeout": "120"}}
-    Statt params.text geht auch das Feld "Message" der Executor-Aktion in MailRouter (mehrzeilig, mit Platzhaltern) -
-    dann reicht im Extra JSON {"params": {"to": "@it"}}.
+      {"params": {"to": "max.mustermann@hego.de", "title": "New order {searchregex1}",
+                  "text": "**Order received**\nCustomer: {sender}\nSubject: {subject}", "severity": "MEDIUM", "timeout": "120"}}
+    Instead of params.text, the field "Message" of the executor action in MailRouter works too (multi-line, with
+    placeholders) - then {"params": {"to": "@it"}} in the Extra JSON is enough.
 
-    mrsend.exe wird gesucht: -MrSend, Umgebungsvariable MR_SEND, neben diesem Skript, im Unterordner "MessageRouter"
-    von %ProgramFiles%, im PATH. Server und Sender-Name stehen am einfachsten in mrsend.json neben mrsend.exe.
+    mrsend.exe is searched for in: -MrSend, environment variable MR_SEND, next to this script, in the subfolder
+    "MessageRouter" of %ProgramFiles%, in the PATH. Server and sender name are best put in mrsend.json next to mrsend.exe.
 
-    Erster Aufruf: mrsend registriert sich beim Server (als das Konto des Executor-Dienstes, meist LocalSystem) und
-    das Skript endet mit Exit-Code 3. Auf dem Server einmal "MessageRouterServer approve <ID>" ausführen - die ID
-    steht in der Ausgabe (stdout.txt / stderr.txt des Jobs bzw. im MailRouter-Log). Danach wird gesendet.
+    First call: mrsend registers with the server (as the account of the executor service, usually LocalSystem) and
+    the script ends with exit code 3. Run "MessageRouterServer approve <ID>" once on the server - the ID is shown
+    in the output (the job's stdout.txt / stderr.txt or the MailRouter log). After that, messages are sent.
 
-    Von Hand testen (ohne Executor):
-      powershell -NoProfile -ExecutionPolicy Bypass -File .\send-popup.ps1 -To max@hego.de -Title "Test" -Text "Zeile 1`nZeile 2"
+    Test by hand (without the executor):
+      powershell -NoProfile -ExecutionPolicy Bypass -File .\send-popup.ps1 -To max@hego.de -Title "Test" -Text "Line 1`nLine 2"
       powershell -NoProfile -ExecutionPolicy Bypass -File .\send-popup.ps1 -Json C:\Temp\mail.json -To @it
 
-    Exit-Codes (von mrsend): 0 gesendet · 1 Aufruf falsch · 2 Fehler / Server nicht erreichbar ·
-    3 Sender noch nicht bestätigt · 4 nicht rechtzeitig zugestellt (nur mit -Wait)
+    Exit codes (from mrsend): 0 sent · 1 invalid usage · 2 error / server unreachable ·
+    3 sender not approved yet · 4 not delivered in time (only with -Wait)
 #>
 param(
-    [string]$Json,           # mail.json des Jobs ({json})
+    [string]$Json,           # the job's mail.json ({json})
     [string]$To,
     [string]$Title,
     [string]$Text,
@@ -59,9 +59,9 @@ param(
     [string]$Format,
     [string]$Wait,
     [string]$MailHeader,
-    [string]$MrSend,         # Pfad zu mrsend.exe
-    [string]$Server,         # optional, sonst mrsend.json / DNS-Name "messagerouter"
-    [string]$SenderName      # optional: Name des Senders beim Server (Standard: mrsend.json oder konto@rechner)
+    [string]$MrSend,         # path to mrsend.exe
+    [string]$Server,         # optional, else mrsend.json / DNS name "messagerouter"
+    [string]$SenderName      # optional: name of the sender on the server (default: mrsend.json or account@computer)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,7 +79,7 @@ function Test-True([string]$v) { return $v -and ($v.Trim().ToLowerInvariant() -i
 $data = $null
 if (-not $Json -and $env:MRX_JSON) { $Json = $env:MRX_JSON }
 if ($Json) {
-    if (-not (Test-Path -LiteralPath $Json)) { Write-Error "mail.json nicht gefunden: $Json"; exit 1 }
+    if (-not (Test-Path -LiteralPath $Json)) { Write-Error "mail.json not found: $Json"; exit 1 }
     $data = Get-Content -LiteralPath $Json -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 $p = if ($data -and $data.params) { $data.params } else { [pscustomobject]@{} }
@@ -96,7 +96,7 @@ function Get-Param([string]$name) {
 
 $to = Get-Value $To (Get-Param 'to')
 if (-not $to) {
-    Write-Error "Kein Empfänger: Parameter 'to' in der MailRouter-Regel ({""params"": {""to"": ""@gruppe""}}) oder -To angeben."
+    Write-Error "No recipient: specify parameter 'to' in the MailRouter rule ({""params"": {""to"": ""@group""}}) or -To."
     exit 1
 }
 
@@ -109,15 +109,15 @@ $fromDefault = if ($mailSender) { if ($mailSenderName -and $mailSenderName -ne $
 $title = Get-Value $Title (Get-Param 'title') $mail.subject $env:MRX_SUBJECT
 $body = Get-Value $ownText $mail.body
 $format = Get-Value $Format (Get-Param 'format') $(if ($ownText) { 'markup' } else { 'plain' })
-if (-not $body) { $body = if ($title) { $title } else { '(kein Text)' } }
+if (-not $body) { $body = if ($title) { $title } else { '(no text)' } }
 
 # optional: mail header above the text
 if (Test-True (Get-Value $MailHeader (Get-Param 'mail_header'))) {
     $received = Get-Value $mail.received $env:MRX_RECEIVED
     $lines = @()
-    if ($fromDefault) { $lines += "Von: $fromDefault" }
-    if ($received) { try { $lines += 'Empfangen: ' + ([datetime]$received).ToString('dd.MM.yyyy HH:mm') } catch { $lines += "Empfangen: $received" } }
-    if ($mail.subject) { $lines += "Betreff: $($mail.subject)" }
+    if ($fromDefault) { $lines += "From: $fromDefault" }
+    if ($received) { try { $lines += 'Received: ' + ([datetime]$received).ToString('dd.MM.yyyy HH:mm') } catch { $lines += "Received: $received" } }
+    if ($mail.subject) { $lines += "Subject: $($mail.subject)" }
     if ($lines.Count -gt 0) {
         $sep = if ($format -eq 'markup') { "`n---`n" } else { "`n" + ('-' * 40) + "`n" }
         $body = ($lines -join "`n") + $sep + $body
@@ -126,7 +126,7 @@ if (Test-True (Get-Value $MailHeader (Get-Param 'mail_header'))) {
 
 # keep below the server limit (default 8000 characters)
 $max = 7900
-if ($body.Length -gt $max) { $body = $body.Substring(0, $max) + "`n[…gekürzt]" }
+if ($body.Length -gt $max) { $body = $body.Substring(0, $max) + "`n[…truncated]" }
 $body = $body -replace "`r`n", "`n"
 
 $message = [ordered]@{
@@ -149,7 +149,7 @@ $candidates = @(
 ) | Where-Object { $_ }
 $exe = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $exe) { $cmd = Get-Command mrsend.exe -ErrorAction SilentlyContinue; if ($cmd) { $exe = $cmd.Source } }
-if (-not $exe) { Write-Error "mrsend.exe nicht gefunden (gesucht: $($candidates -join ', '), PATH). -MrSend oder MR_SEND angeben."; exit 1 }
+if (-not $exe) { Write-Error "mrsend.exe not found (searched: $($candidates -join ', '), PATH). Specify -MrSend or MR_SEND."; exit 1 }
 
 # --------------------------------------------------------------------------------------- send
 $dir = if ($data -and $Json) { Split-Path -Parent (Resolve-Path -LiteralPath $Json).ProviderPath } else { [IO.Path]::GetTempPath() }
@@ -171,5 +171,5 @@ finally {
     if (-not $data) { Remove-Item -LiteralPath $msgFile -ErrorAction SilentlyContinue }   # in the job folder it stays for reference
 }
 foreach ($line in $output) { if ($line -is [System.Management.Automation.ErrorRecord]) { [Console]::Error.WriteLine($line.ToString()) } else { Write-Output $line } }
-if ($code -ne 0) { [Console]::Error.WriteLine("mrsend beendet mit Exit-Code $code") }
+if ($code -ne 0) { [Console]::Error.WriteLine("mrsend exited with exit code $code") }
 exit $code

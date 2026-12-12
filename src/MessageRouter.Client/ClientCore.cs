@@ -31,7 +31,7 @@ public sealed class ClientCore : IDisposable
     public string? ServerEndPoint => _link?.ServerEndPoint?.ToString();
     public int LocalPort => _link?.LocalPort ?? 0;
     public ConnState State { get; private set; } = ConnState.Connecting;
-    public string StateText { get; private set; } = "verbinde …";
+    public string StateText { get; private set; } = "connecting …";
     public string? SoundFile { get; private set; }
 
     public event Action? StateChanged;
@@ -45,7 +45,7 @@ public sealed class ClientCore : IDisposable
         _log = log;
         _ui = ui;
         _key = KeyPair.LoadOrCreate(cfg.KeyFile, DataProtectionScope.CurrentUser, out bool created);
-        if (created) _log.Info($"Neuer Client-Schlüssel erzeugt: {_key.Fingerprint}");
+        if (created) _log.Info($"New client key generated: {_key.Fingerprint}");
         SoundFile = FindLocalSound();
     }
 
@@ -78,7 +78,7 @@ public sealed class ClientCore : IDisposable
             {
                 if (_link is null)
                 {
-                    SetState(ConnState.Connecting, $"verbinde mit {_cfg.Server} …");
+                    SetState(ConnState.Connecting, $"connecting to {_cfg.Server} …");
                     var link = new ServerLink(_key, new LinkOptions
                     {
                         Server = _cfg.Server, Port = _cfg.Port, ServerFingerprint = _cfg.ServerFingerprint, PinFile = _cfg.PinFile,
@@ -113,16 +113,16 @@ public sealed class ClientCore : IDisposable
                 switch (status.Status)
                 {
                     case RegStatus.Approved:
-                        SetState(ConnState.Online, $"verbunden mit {_cfg.Server}");
+                        SetState(ConnState.Online, $"connected to {_cfg.Server}");
                         await FlushOutbox(ct);
                         await SyncSound(status, ct);
                         break;
                     case RegStatus.Pending:
-                        SetState(ConnState.Pending, status.Text ?? "wartet auf Bestätigung");
+                        SetState(ConnState.Pending, status.Text ?? "waiting for approval");
                         waitSec = Math.Min(waitSec, 15);
                         break;
                     default:
-                        SetState(ConnState.Rejected, status.Text ?? "abgelehnt");
+                        SetState(ConnState.Rejected, status.Text ?? "rejected");
                         waitSec = 300;
                         break;
                 }
@@ -130,7 +130,7 @@ public sealed class ClientCore : IDisposable
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (ServerKeyMismatchException ex)
             {
-                SetState(ConnState.KeyMismatch, "Server-Schlüssel stimmt nicht – Verbindung abgelehnt");
+                SetState(ConnState.KeyMismatch, "Server key mismatch – connection refused");
                 _log.Error(ex.Message);
                 _link?.Dispose(); _link = null;
                 waitSec = 300;
@@ -138,11 +138,11 @@ public sealed class ClientCore : IDisposable
             catch (Exception ex)
             {
                 failures++;
-                _log.Warn($"Verbindung: {ex.Message}");
+                _log.Warn($"Connection: {ex.Message}");
                 if (failures >= 2 || _link is null)
                 {
                     _link?.Dispose(); _link = null;
-                    SetState(ConnState.Offline, $"Server {_cfg.Server} nicht erreichbar");
+                    SetState(ConnState.Offline, $"server {_cfg.Server} unreachable");
                 }
                 waitSec = Math.Min(5 * failures, 60);
             }
@@ -184,7 +184,7 @@ public sealed class ClientCore : IDisposable
     private async Task Acknowledge(string msgId)
     {
         try { if (_link != null) await _link.RequestAsync<AckMsg>(new ReceivedMsg { MsgId = msgId, InstanceId = InstanceId }, attempts: 3); }
-        catch (Exception ex) { _log.Debug($"Empfangsbestätigung {msgId}: {ex.Message}"); }
+        catch (Exception ex) { _log.Debug($"Receipt acknowledgement {msgId}: {ex.Message}"); }
     }
 
     /// <summary>Called by the UI when a popup closes.</summary>
@@ -239,7 +239,7 @@ public sealed class ClientCore : IDisposable
             }
             if (st.SoundHash == LocalSoundHash()) { SoundFile = FindLocalSound(); return; }
             if (st.SoundSize is <= 0 or > Protocol.MaxSoundSize || st.SoundExt is not ("wav" or "mp3")) return;
-            _log.Info($"Lade Alarmton vom Server ({st.SoundSize} Bytes) …");
+            _log.Info($"Downloading alarm sound from server ({st.SoundSize} bytes) …");
             var data = new byte[st.SoundSize];
             var offsets = Enumerable.Range(0, (st.SoundSize + Protocol.SoundChunkSize - 1) / Protocol.SoundChunkSize)
                                     .Select(i => i * Protocol.SoundChunkSize).ToList();
@@ -251,20 +251,20 @@ public sealed class ClientCore : IDisposable
                 {
                     var chunk = await _link!.RequestAsync<SoundChunkMsg>(new SoundGetMsg { Offset = off }, attempts: 6, ct: ct);
                     if (chunk.Hash != st.SoundHash || chunk.Offset != off || off + chunk.Data.Length > data.Length)
-                        throw new IOException("Alarmton hat sich während des Ladens geändert");
+                        throw new IOException("Alarm sound changed during download");
                     chunk.Data.CopyTo(data, off);
                 }
                 finally { gate.Release(); }
             });
             await Task.WhenAll(tasks);
-            if (Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() != st.SoundHash) throw new IOException("Prüfsumme falsch");
+            if (Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() != st.SoundHash) throw new IOException("Checksum mismatch");
             foreach (var e in new[] { ".wav", ".mp3" }) if (File.Exists(_cfg.SoundBase + e)) File.Delete(_cfg.SoundBase + e);
             var path = _cfg.SoundBase + "." + st.SoundExt;
             await File.WriteAllBytesAsync(path, data, ct);
             SoundFile = path;
-            _log.Info("Alarmton aktualisiert");
+            _log.Info("Alarm sound updated");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _log.Warn($"Alarmton nicht geladen: {ex.Message}"); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _log.Warn($"Alarm sound not loaded: {ex.Message}"); }
     }
 
     public void Dispose()

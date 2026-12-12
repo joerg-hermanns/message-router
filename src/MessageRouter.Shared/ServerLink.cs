@@ -15,7 +15,7 @@ public sealed class LinkOptions
 }
 
 public sealed class ServerKeyMismatchException(string expected, string actual)
-    : Exception($"Der Schlüssel des Servers hat sich geändert (erwartet {expected}, erhalten {actual}).")
+    : Exception($"The server key has changed (expected {expected}, received {actual}).")
 {
     public string Expected { get; } = expected;
     public string Actual { get; } = actual;
@@ -63,7 +63,7 @@ public sealed class ServerLink : IDisposable
     public async Task ConnectAsync(CancellationToken ct = default)
     {
         var endpoints = await Net.ResolveAsync(_opt.Server, _opt.Port, ct).ConfigureAwait(false);
-        if (endpoints.Count == 0) throw new IOException($"'{_opt.Server}' hat keine Adresse.");
+        if (endpoints.Count == 0) throw new IOException($"'{_opt.Server}' has no address.");
 
         (byte[] Spki, IPEndPoint From) reply = ([], new IPEndPoint(IPAddress.Any, 0));
         bool ok = false;
@@ -75,7 +75,7 @@ public sealed class ServerLink : IDisposable
             var done = await Task.WhenAny(_hello.Task, Task.Delay(700 * (attempt + 1), ct)).ConfigureAwait(false);
             if (done == _hello.Task) { reply = _hello.Task.Result; ok = true; }
         }
-        if (!ok) throw new TimeoutException($"Server {_opt.Server} ({string.Join(", ", endpoints)}) antwortet nicht.");
+        if (!ok) throw new TimeoutException($"Server {_opt.Server} ({string.Join(", ", endpoints)}) is not responding.");
 
         var fp = Fingerprint.Normalize(Fingerprint.Of(reply.Spki));
         var expected = !string.IsNullOrWhiteSpace(_opt.ServerFingerprint) ? Fingerprint.Normalize(_opt.ServerFingerprint)
@@ -87,12 +87,12 @@ public sealed class ServerLink : IDisposable
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_opt.PinFile))!);
             File.WriteAllText(_opt.PinFile, Fingerprint.Of(reply.Spki) + Environment.NewLine);
-            _log.Info($"Server-Schlüssel gemerkt: {Fingerprint.Of(reply.Spki)}");
+            _log.Info($"Server key remembered: {Fingerprint.Of(reply.Spki)}");
         }
         _serverSpki = reply.Spki;
         _packetKey = PacketKeys.Derive(_key, reply.Spki, _key.PublicKey, reply.Spki);
         _server = Net.Normalize(reply.From);
-        _log.Debug($"verbunden mit {_server}");
+        _log.Debug($"connected to {_server}");
     }
 
     /// <summary>
@@ -102,7 +102,7 @@ public sealed class ServerLink : IDisposable
     public async Task<T> RequestAsync<T>(ProtoMsg request, int attempts = 4, int firstTimeoutMs = 800,
                                          bool includeKey = false, CancellationToken ct = default) where T : ProtoMsg
     {
-        if (_packetKey is null || _server is null) throw new InvalidOperationException("nicht verbunden");
+        if (_packetKey is null || _server is null) throw new InvalidOperationException("not connected");
         var tcs = new TaskCompletionSource<ProtoMsg>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[request.Id] = tcs;
         try
@@ -119,12 +119,12 @@ public sealed class ServerLink : IDisposable
                 {
                     var answer = tcs.Task.Result;
                     if (answer is T t) return t;
-                    if (answer is AckMsg { Ok: false } nack) throw new ServerErrorException(nack.Error ?? "Fehler");
-                    throw new IOException($"unerwartete Antwort {answer.GetType().Name}");
+                    if (answer is AckMsg { Ok: false } nack) throw new ServerErrorException(nack.Error ?? "error");
+                    throw new IOException($"unexpected answer {answer.GetType().Name}");
                 }
                 timeout = Math.Min(timeout * 2, 5000);
             }
-            throw new TimeoutException("keine Antwort vom Server");
+            throw new TimeoutException("no answer from the server");
         }
         finally { _pending.TryRemove(request.Id, out _); }
     }
@@ -139,7 +139,7 @@ public sealed class ServerLink : IDisposable
     private void TrySend(byte[] packet, IPEndPoint ep)
     {
         try { _socket.SendTo(packet, ep); }
-        catch (SocketException ex) { _log.Debug($"senden an {ep}: {ex.SocketErrorCode}"); }
+        catch (SocketException ex) { _log.Debug($"send to {ep}: {ex.SocketErrorCode}"); }
         catch (ObjectDisposedException) { }
     }
 
@@ -153,9 +153,9 @@ public sealed class ServerLink : IDisposable
             try { r = await _socket.ReceiveFromAsync(buf, SocketFlags.None, any, _cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
-            catch (SocketException ex) { _log.Debug($"empfangen: {ex.SocketErrorCode}"); continue; }
+            catch (SocketException ex) { _log.Debug($"receive: {ex.SocketErrorCode}"); continue; }
             try { Handle(buf, r.ReceivedBytes, (IPEndPoint)r.RemoteEndPoint); }
-            catch (Exception ex) { _log.Warn($"Paket von {r.RemoteEndPoint} nicht verarbeitet: {ex.Message}"); }
+            catch (Exception ex) { _log.Warn($"Packet from {r.RemoteEndPoint} not processed: {ex.Message}"); }
         }
     }
 
@@ -176,7 +176,7 @@ public sealed class ServerLink : IDisposable
                 if (plain is null) return;                                  // not from our server
                 var msg = ProtoMsg.FromBytes(plain);
                 if (msg is null) return;
-                if (_replay.Check("srv", msg) != ReplayResult.Ok) { _log.Debug("Paket verworfen (Wiederholung / Uhrzeit)"); return; }
+                if (_replay.Check("srv", msg) != ReplayResult.Ok) { _log.Debug("Packet dropped (replay / clock)"); return; }
                 if (msg.Re != null && _pending.TryGetValue(msg.Re, out var tcs)) { tcs.TrySetResult(msg); return; }
                 if (msg.Re == null) Unsolicited?.Invoke(msg);
                 return;

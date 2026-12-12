@@ -49,7 +49,7 @@ internal sealed class AlarmPlayer : IDisposable
         // waveaudio does not support "repeat" – mpegvideo (DirectShow) plays WAV as well
         if (Mci($"open \"{file}\" type mpegvideo alias {Alias}") != 0 && Mci($"open \"{file}\" type {type} alias {Alias}") != 0)
         {
-            _log.Warn($"Alarmton kann nicht abgespielt werden: {file}");
+            _log.Warn($"Cannot play alarm sound: {file}");
             System.Media.SystemSounds.Hand.Play();
             return;
         }

@@ -19,16 +19,16 @@ internal static class Setup
     private const string RunName = "MessageRouter";
 
     public const string Help = """
-        MessageRouter.exe – Einrichtung per Kommandozeile (ohne Fenster, Ergebnis im Exit-Code: 0 ok, 1 Aufruf falsch, 2 Fehler)
+        MessageRouter.exe – command line setup (no window, result in exit code: 0 ok, 1 usage error, 2 failed)
 
           --configure --server NAME [--port N] [--fingerprint FP] [--scope machine|user]
-              Server eintragen. --scope machine (Standard): MessageRouter.json neben der EXE – gilt für alle Benutzer,
-              braucht Schreibrecht auf den Programmordner (Softwareverteilung / Administrator).
-              --scope user: %LOCALAPPDATA%\MessageRouter\client.json des angemeldeten Benutzers.
-              --fingerprint none entfernt einen eingetragenen Fingerprint.
+              Set the server. --scope machine (default): MessageRouter.json next to the EXE – applies to all users,
+              needs write access to the program folder (software deployment / administrator).
+              --scope user: %LOCALAPPDATA%\MessageRouter\client.json of the logged-on user.
+              --fingerprint none removes a configured fingerprint.
           --autostart on|off [--all-users]
-              Automatischer Start bei der Anmeldung für den angemeldeten Benutzer (HKCU\...\Run).
-              --all-users: für alle Benutzer des Rechners (HKLM\...\Run, als Administrator).
+              Start automatically at logon for the logged-on user (HKCU\...\Run).
+              --all-users: for all users of the computer (HKLM\...\Run, as administrator).
           --help
         """;
 
@@ -46,8 +46,8 @@ internal static class Setup
             if (rc == Ok && args.Contains("--autostart")) rc = Autostart(args);
             return rc;
         }
-        catch (UsageException ex) { Err($"Fehler: {ex.Message}\n\n{Help}"); return UsageError; }
-        catch (Exception ex) { Err($"Fehler: {ex.Message}"); return Failed; }
+        catch (UsageException ex) { Err($"Error: {ex.Message}\n\n{Help}"); return UsageError; }
+        catch (Exception ex) { Err($"Error: {ex.Message}"); return Failed; }
     }
 
     private static int Configure(string[] args)
@@ -56,13 +56,13 @@ internal static class Setup
         var port = Arg(args, "--port");
         var fp = Arg(args, "--fingerprint");
         var scope = (Arg(args, "--scope") ?? "machine").ToLowerInvariant();
-        if (scope is not ("machine" or "user")) throw new UsageException("--scope: machine oder user");
-        if (server is null && port is null && fp is null) throw new UsageException("--configure: --server, --port oder --fingerprint angeben");
+        if (scope is not ("machine" or "user")) throw new UsageException("--scope: machine or user");
+        if (server is null && port is null && fp is null) throw new UsageException("--configure: specify --server, --port or --fingerprint");
 
         var values = new Dictionary<string, JsonNode?>();
         if (server != null)
         {
-            if (string.IsNullOrWhiteSpace(server)) throw new UsageException("--server: Name fehlt");
+            if (string.IsNullOrWhiteSpace(server)) throw new UsageException("--server: name missing");
             Net.SplitHostPort(server.Trim(), Protocol.DefaultPort);   // throws on nonsense
             values["server"] = server.Trim();
         }
@@ -84,16 +84,16 @@ internal static class Setup
         try { JsonConfig.Update(file, values); }
         catch (UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"keine Schreibrechte auf {file} – als Administrator ausführen oder --scope user verwenden.");
+            throw new InvalidOperationException($"no write access to {file} – run as administrator or use --scope user.");
         }
-        Out($"Konfiguration geschrieben: {file}");
-        foreach (var (k, v) in values) Out($"  {k} = {(v is null ? "(entfernt)" : v.ToJsonString())}");
+        Out($"Configuration written: {file}");
+        foreach (var (k, v) in values) Out($"  {k} = {(v is null ? "(removed)" : v.ToJsonString())}");
 
         // a remembered key of the old server would block the new one: forget it (fingerprint set = pin not used anyway)
         if (scope == "user" && server != null)
         {
             var pin = Path.Combine(dataDir, "server.pin");
-            if (File.Exists(pin)) { File.Delete(pin); Out("  gemerkter Server-Schlüssel gelöscht (wird beim nächsten Start neu übernommen)"); }
+            if (File.Exists(pin)) { File.Delete(pin); Out("  remembered server key deleted (will be accepted again on the next start)"); }
         }
         if (scope == "machine")
         {
@@ -101,9 +101,9 @@ internal static class Setup
             var user = JsonConfig.Load(Path.Combine(dataDir, "client.json"));
             var overridden = values.Keys.Where(k => user?.ContainsKey(k) == true).ToList();
             if (overridden.Count > 0)
-                Out($"  Hinweis: {Path.Combine(dataDir, "client.json")} überschreibt für diesen Benutzer: {string.Join(", ", overridden)}");
+                Out($"  Note: {Path.Combine(dataDir, "client.json")} overrides for this user: {string.Join(", ", overridden)}");
         }
-        if (IsRunning()) Out("Der Client läuft bereits – die Einstellung gilt ab dem nächsten Start (Menü \"Beenden\", neu starten).");
+        if (IsRunning()) Out("The client is already running – the setting takes effect on the next start (menu \"Exit\", then start again).");
         return Ok;
     }
 
@@ -117,20 +117,20 @@ internal static class Setup
             _ => throw new UsageException("--autostart on|off"),
         };
         bool all = args.Contains("--all-users");
-        if (all && !IsAdmin()) throw new InvalidOperationException("--all-users braucht Administratorrechte.");
+        if (all && !IsAdmin()) throw new InvalidOperationException("--all-users requires administrator rights.");
         var hive = all ? Registry.LocalMachine : Registry.CurrentUser;
         using var k = hive.CreateSubKey(RunKey);
         if (on)
         {
             k.SetValue(RunName, $"\"{Environment.ProcessPath}\"");
-            Out($"Autostart eingeschaltet ({(all ? "alle Benutzer" : Environment.UserName)}): \"{Environment.ProcessPath}\"");
+            Out($"Autostart enabled ({(all ? "all users" : Environment.UserName)}): \"{Environment.ProcessPath}\"");
         }
         else
         {
             k.DeleteValue(RunName, false);
-            Out($"Autostart ausgeschaltet ({(all ? "alle Benutzer" : Environment.UserName)}).");
+            Out($"Autostart disabled ({(all ? "all users" : Environment.UserName)}).");
             if (!all && MachineAutostart() != null)
-                Out("  Hinweis: für alle Benutzer ist der Autostart weiterhin eingetragen (abschalten: --autostart off --all-users).");
+                Out("  Note: autostart is still configured for all users (to disable: --autostart off --all-users).");
         }
         return Ok;
     }
@@ -155,7 +155,7 @@ internal static class Setup
     {
         int i = Array.IndexOf(args, name);
         if (i < 0) return null;
-        return i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[i + 1] : throw new UsageException($"{name}: Wert fehlt");
+        return i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[i + 1] : throw new UsageException($"{name}: value missing");
     }
 
     private static void Out(string s) => Console.WriteLine(s);

@@ -14,14 +14,14 @@ internal static class Program
         try { cfg = ClientConfig.Load(args); }
         catch (Exception ex)
         {
-            MessageBox.Show($"Konfiguration fehlerhaft:\n{ex.Message}", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show($"Invalid configuration:\n{ex.Message}", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
 
         if (args.Contains("--reset-server-key"))
         {
             if (File.Exists(cfg.PinFile)) File.Delete(cfg.PinFile);
-            MessageBox.Show("Der gemerkte Server-Schlüssel wurde gelöscht. Beim nächsten Start wird der Schlüssel des Servers neu übernommen.",
+            MessageBox.Show("The remembered server key has been deleted. The server's key will be accepted again on the next start.",
                             "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
@@ -32,9 +32,9 @@ internal static class Program
         if (!first) return 0;
 
         var log = new FileLog(cfg.LogFile, cfg.LogLevel, 2 * 1024 * 1024, 2);
-        log.Info($"Start – {Identity.CurrentUpn()} auf {Identity.Machine}, Server {cfg.Server} (Standardport {cfg.Port})");
-        Application.ThreadException += (_, e) => log.Error($"UI-Fehler: {e.Exception}");
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error($"Fehler: {e.ExceptionObject}");
+        log.Info($"Start – {Identity.CurrentUpn()} on {Identity.Machine}, server {cfg.Server} (default port {cfg.Port})");
+        Application.ThreadException += (_, e) => log.Error($"UI error: {e.Exception}");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error($"Error: {e.ExceptionObject}");
         try
         {
             Application.Run(new TrayApp(cfg, log));
@@ -45,7 +45,7 @@ internal static class Program
             MessageBox.Show(ex.Message, "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
-        log.Info("Ende");
+        log.Info("Exit");
         return 0;
     }
 }

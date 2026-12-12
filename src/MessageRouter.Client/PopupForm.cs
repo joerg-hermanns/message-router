@@ -27,7 +27,7 @@ internal sealed class PopupForm : Form
     {
         Entry = e;
         _activate = e.Severity >= Severity.High;
-        Text = string.IsNullOrWhiteSpace(e.Title) ? $"Nachricht von {e.From}" : e.Title;
+        Text = string.IsNullOrWhiteSpace(e.Title) ? $"Message from {e.From}" : e.Title;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -49,7 +49,7 @@ internal sealed class PopupForm : Form
         var info = new Label
         {
             Dock = DockStyle.Fill, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0),
-            Text = $"Von: {e.From}\n{sent:dddd, dd.MM.yyyy HH:mm}   ·   {Art.LabelOf(e.Severity)}",
+            Text = $"From: {e.From}\n{sent:yyyy-MM-dd HH:mm}   ·   {Art.LabelOf(e.Severity)}",
             Font = new Font("Segoe UI", 9.5f),
         };
         header.Controls.Add(info);
@@ -73,9 +73,9 @@ internal sealed class PopupForm : Form
 
         // footer: countdown, mute, confirm
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 48, BackColor = Color.FromArgb(0xF4, 0xF4, 0xF4), Padding = new Padding(12, 8, 12, 8) };
-        var ok = new Button { Text = "Bestätigen", Dock = DockStyle.Right, Width = 110, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+        var ok = new Button { Text = "Confirm", Dock = DockStyle.Right, Width = 110, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
         ok.Click += (_, _) => CloseWith(CloseReason.Confirmed);
-        _mute = new Button { Text = "Ton aus", Dock = DockStyle.Right, Width = 90, Visible = e.Severity == Severity.Critical };
+        _mute = new Button { Text = "Mute alarm", Dock = DockStyle.Right, Width = 90, Visible = e.Severity == Severity.Critical };
         _mute.Click += (_, _) => { onMute?.Invoke(this, true); _mute.Enabled = false; };
         var gap = new Panel { Dock = DockStyle.Right, Width = 8 };
         _countdown = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.DimGray };
@@ -134,11 +134,11 @@ internal sealed class PopupForm : Form
 
     private void UpdateCountdown()
     {
-        if (Entry.TimeoutSeconds <= 0) { _countdown.Text = "Bitte bestätigen"; return; }
+        if (Entry.TimeoutSeconds <= 0) { _countdown.Text = "Please confirm"; return; }
         var t = TimeSpan.FromSeconds(Math.Max(0, _remaining));
         _countdown.Text = _paused
-            ? $"angehalten ({t:m\\:ss})"
-            : $"schließt in {t:m\\:ss}";
+            ? $"paused ({t:m\\:ss})"
+            : $"closes in {t:m\\:ss}";
     }
 
     public void CloseWith(string reason)

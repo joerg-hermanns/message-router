@@ -42,13 +42,13 @@ public sealed class RouterServer : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         _socket = Net.CreateUdpSocket(_cfg.Port, _cfg.Listen);
-        _log.Info($"Message Router Server lauscht auf UDP {_socket.LocalEndPoint} – Schlüssel {_key.Fingerprint}");
+        _log.Info($"Message Router Server listening on UDP {_socket.LocalEndPoint} – key {_key.Fingerprint}");
         if (_groups.All.Count == 0 && _groups.LoadError != null) _log.Warn(_groups.LoadError);
         var recv = Task.Run(() => ReceiveLoop(ct), ct);
         var engine = Task.Run(() => EngineLoop(ct), ct);
         try { await Task.WhenAll(recv, engine).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
-        _log.Info("Message Router Server beendet");
+        _log.Info("Message Router Server stopped");
     }
 
     public void Dispose() => _socket?.Dispose();
@@ -64,13 +64,13 @@ public sealed class RouterServer : IDisposable
             try { r = await _socket.ReceiveFromAsync(buf, SocketFlags.None, any, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
-            catch (SocketException ex) { _log.Debug($"empfangen: {ex.SocketErrorCode}"); continue; }
+            catch (SocketException ex) { _log.Debug($"receive: {ex.SocketErrorCode}"); continue; }
             var from = Net.Normalize((IPEndPoint)r.RemoteEndPoint);
             try
             {
                 lock (_gate) HandlePacket(buf, r.ReceivedBytes, from);
             }
-            catch (Exception ex) { _log.Error($"Paket von {from}: {ex}"); }
+            catch (Exception ex) { _log.Error($"Packet from {from}: {ex}"); }
         }
     }
 
@@ -87,7 +87,7 @@ public sealed class RouterServer : IDisposable
                 var keyHex = Convert.ToHexString(p.KeyId!);
                 var pk = _packetKeys.GetOrAdd(keyHex, _ => PacketKeys.Derive(_key, p.PublicKey!, p.PublicKey!, _key.PublicKey));
                 var plain = PacketCodec.Open(p, pk);
-                if (plain is null) { _log.Debug($"{from}: Paket nicht entschlüsselbar"); return; }
+                if (plain is null) { _log.Debug($"{from}: packet cannot be decrypted"); return; }
                 var msg = ProtoMsg.FromBytes(plain);
                 if (msg is null || !CheckReplay(keyHex, msg, from)) return;
                 if (msg is RegisterMsg reg) OnRegister(reg, p.PublicKey!, keyHex, pk, p.KeyId!, from);
@@ -104,7 +104,7 @@ public sealed class RouterServer : IDisposable
                 }
                 var pk = _packetKeys.GetOrAdd(keyHex, _ => PacketKeys.Derive(_key, reg.PublicKey, reg.PublicKey, _key.PublicKey));
                 var plain = PacketCodec.Open(p, pk);
-                if (plain is null) { _log.Debug($"{from}: Paket nicht entschlüsselbar"); return; }
+                if (plain is null) { _log.Debug($"{from}: packet cannot be decrypted"); return; }
                 var msg = ProtoMsg.FromBytes(plain);
                 if (msg is null || !CheckReplay(keyHex, msg, from)) return;
                 var ctx = new Ctx(reg, keyHex, pk, p.KeyId!, from, msg);
@@ -124,7 +124,7 @@ public sealed class RouterServer : IDisposable
         if (r == ReplayResult.Replay && _answers.TryGetValue(keyHex + "/" + msg.Id, out var cached))
             SendRaw(cached.Packet, from);
         else if (r == ReplayResult.ClockSkew)
-            _log.Warn($"{from}: Uhrzeit weicht mehr als {Protocol.MaxClockSkewSeconds} s ab – Paket verworfen");
+            _log.Warn($"{from}: clock differs by more than {Protocol.MaxClockSkewSeconds} s – packet dropped");
         return false;
     }
 
@@ -144,7 +144,7 @@ public sealed class RouterServer : IDisposable
     private void SendRaw(byte[] packet, IPEndPoint to)
     {
         try { _socket?.SendTo(packet, to); }
-        catch (SocketException ex) { _log.Debug($"senden an {to}: {ex.SocketErrorCode}"); }
+        catch (SocketException ex) { _log.Debug($"send to {to}: {ex.SocketErrorCode}"); }
         catch (ObjectDisposedException) { }
     }
 
@@ -154,7 +154,7 @@ public sealed class RouterServer : IDisposable
         var kind = m.Kind == Kinds.Sender ? Kinds.Sender : Kinds.Client;
         var identity = Clean(m.Identity, 200).ToLowerInvariant();
         if (kind == Kinds.Sender) identity = Clean(m.Identity, 200);
-        if (identity.Length == 0) { Answer(keyHex, pk, keyId, m, from, new AckMsg { Ok = false, Error = "Identität fehlt" }); return; }
+        if (identity.Length == 0) { Answer(keyHex, pk, keyId, m, from, new AckMsg { Ok = false, Error = "identity missing" }); return; }
         var machine = Clean(m.Machine, 200);
         var osUser = Clean(m.OsUser, 200);
 
@@ -163,7 +163,7 @@ public sealed class RouterServer : IDisposable
         {
             if (_db.Registrations(RegStatus.Pending).Count >= 5000)
             {
-                _log.Warn($"{from}: zu viele offene Registrierungen – {identity} abgewiesen");
+                _log.Warn($"{from}: too many open registrations – {identity} refused");
                 return;
             }
             var status = kind == Kinds.Client && _cfg.AutoApprove.Any(pat => Groups.WildcardRegex(pat).IsMatch(identity))
@@ -172,17 +172,17 @@ public sealed class RouterServer : IDisposable
                                    Protocol.Now, status == RegStatus.Approved ? Protocol.Now : null, Protocol.Now, from.ToString());
             _db.InsertRegistration(reg);
             if (status == RegStatus.Approved)
-                _log.Info($"Neuer {KindName(kind)} {identity} ({machine}) automatisch bestätigt (autoApprove) – ID {reg.ShortId}");
+                _log.Info($"New {KindName(kind)} {identity} ({machine}) approved automatically (autoApprove) – ID {reg.ShortId}");
             else
-                _log.Warn($"Neuer {KindName(kind)} wartet auf Bestätigung: {identity} ({machine}, {osUser}, {from.Address}) – " +
-                          $"ID {reg.ShortId} – bestätigen mit: MessageRouterServer approve {reg.ShortId}");
+                _log.Warn($"New {KindName(kind)} waiting for approval: {identity} ({machine}, {osUser}, {from.Address}) – " +
+                          $"ID {reg.ShortId} – approve with: MessageRouterServer approve {reg.ShortId}");
         }
         else if (reg.Identity != identity || reg.Kind != kind || reg.Machine != machine || reg.OsUser != osUser)
         {
             // the same key now claims another identity: needs a new approval
             var status = reg.Identity != identity || reg.Kind != kind ? (reg.Status == RegStatus.Rejected ? RegStatus.Rejected : RegStatus.Pending) : reg.Status;
             if (status != reg.Status)
-                _log.Warn($"Schlüssel {reg.ShortId} meldet sich jetzt als {identity} (vorher {reg.Identity}) – muss neu bestätigt werden");
+                _log.Warn($"Key {reg.ShortId} now registers as {identity} (before: {reg.Identity}) – must be approved again");
             _db.UpdateRegistrationInfo(keyHex, identity, machine, osUser, status);
             reg = _db.GetRegistration(keyHex)!;
         }
@@ -192,7 +192,7 @@ public sealed class RouterServer : IDisposable
         {
             bool online = _db.UpsertSession(Clean(m.InstanceId, 64), keyHex, reg.Identity, machine, m.Port,
                                             CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20));
-            if (online) _log.Info($"Client online: {reg.Identity} auf {machine} (Port {m.Port}, {from.Address})");
+            if (online) _log.Info($"Client online: {reg.Identity} on {machine} (port {m.Port}, {from.Address})");
             _wake.Release();
         }
         Answer(keyHex, pk, keyId, m, from, StatusFor(reg));
@@ -208,8 +208,8 @@ public sealed class RouterServer : IDisposable
             Status = reg.Status,
             Text = reg.Status switch
             {
-                RegStatus.Pending => $"Wartet auf Bestätigung durch den Administrator (ID {reg.ShortId}).",
-                RegStatus.Rejected => "Vom Administrator abgelehnt.",
+                RegStatus.Pending => $"Waiting for approval by the administrator (ID {reg.ShortId}).",
+                RegStatus.Rejected => "Rejected by the administrator.",
                 _ => null,
             },
             HeartbeatSeconds = _cfg.HeartbeatSeconds,
@@ -241,7 +241,7 @@ public sealed class RouterServer : IDisposable
                 {
                     bool online = _db.UpsertSession(Clean(hb.InstanceId, 64), c.KeyHex, c.Reg.Identity, c.Reg.Machine, hb.Port,
                                                     CleanAddresses(hb.Addresses), c.From.ToString(), "");
-                    if (online) { _log.Info($"Client wieder online: {c.Reg.Identity} auf {c.Reg.Machine}"); _wake.Release(); }
+                    if (online) { _log.Info($"Client back online: {c.Reg.Identity} on {c.Reg.Machine}"); _wake.Release(); }
                 }
                 Answer(c, StatusFor(c.Reg));
                 break;
@@ -251,7 +251,7 @@ public sealed class RouterServer : IDisposable
                 if (ses != null && ses.KeyId == c.KeyHex)
                 {
                     _db.SetSessionOffline(bye.InstanceId);
-                    _log.Info($"Client abgemeldet: {ses.Upn} auf {ses.Machine}");
+                    _log.Info($"Client signed off: {ses.Upn} on {ses.Machine}");
                 }
                 Answer(c, new AckMsg());
                 break;
@@ -273,29 +273,29 @@ public sealed class RouterServer : IDisposable
             case SendMsg send:
                 Answer(c, approved && c.Reg.Kind == Kinds.Sender
                     ? OnSend(c, send)
-                    : new SendResultMsg { Ok = false, Error = NotAllowed(c.Reg, "Nachrichten senden") });
+                    : new SendResultMsg { Ok = false, Error = NotAllowed(c.Reg, "send messages") });
                 break;
 
             case QueryMsg q:
                 Answer(c, approved && c.Reg.Kind == Kinds.Sender
                     ? OnQuery(c, q)
-                    : new QueryResultMsg { Ok = false, MsgId = q.MsgId, Error = NotAllowed(c.Reg, "abfragen") });
+                    : new QueryResultMsg { Ok = false, MsgId = q.MsgId, Error = NotAllowed(c.Reg, "query") });
                 break;
 
             case RegisterMsg:
                 break;   // only valid as SealedWithKey
 
             default:
-                Answer(c, new AckMsg { Ok = false, Error = NotAllowed(c.Reg, "dies tun") });
+                Answer(c, new AckMsg { Ok = false, Error = NotAllowed(c.Reg, "do this") });
                 break;
         }
     }
 
     private static string NotAllowed(Registration reg, string what) => reg.Status switch
     {
-        RegStatus.Pending => $"noch nicht bestätigt – auf dem Server: MessageRouterServer approve {reg.ShortId}",
-        RegStatus.Rejected => "vom Administrator abgelehnt",
-        _ => $"ein {KindName(reg.Kind)} darf nicht {what}",
+        RegStatus.Pending => $"not yet approved – on the server: MessageRouterServer approve {reg.ShortId}",
+        RegStatus.Rejected => "rejected by the administrator",
+        _ => $"a {KindName(reg.Kind)} is not allowed to {what}",
     };
 
     private bool OwnsInstance(Ctx c, string instanceId) => _db.GetSession(instanceId)?.KeyId == c.KeyHex;
@@ -309,7 +309,7 @@ public sealed class RouterServer : IDisposable
         var rec = _db.Recipients(m.MsgId).FirstOrDefault(r => r.Upn == upn);
         if (rec is { State: RecipientStates.Pending })
             _db.SetRecipientState(m.MsgId, upn, RecipientStates.Received, receivedAt: now);
-        _log.Debug($"Nachricht {m.MsgId} angekommen bei {upn} ({c.Reg.Machine})");
+        _log.Debug($"Message {m.MsgId} received by {upn} ({c.Reg.Machine})");
     }
 
     private void OnClosed(Ctx c, ClosedMsg m)
@@ -327,13 +327,13 @@ public sealed class RouterServer : IDisposable
             if (rec.State != RecipientStates.Confirmed)
             {
                 _db.SetRecipientState(m.MsgId, upn, RecipientStates.Confirmed, receivedAt: at, confirmedAt: at);
-                _log.Info($"Nachricht {m.MsgId} bestätigt von {upn} auf {c.Reg.Machine}");
+                _log.Info($"Message {m.MsgId} confirmed by {upn} on {c.Reg.Machine}");
             }
             // close the popup on the user's other computers
             foreach (var d in _db.Deliveries(m.MsgId).Where(d => d.Upn == upn && d.InstanceId != m.InstanceId && d.ClosedAt is null))
             {
                 var s = _db.GetSession(d.InstanceId);
-                if (s is { Online: true }) SendToSession(s, new DismissMsg { MsgId = m.MsgId, Reason = $"bestätigt auf {c.Reg.Machine}" });
+                if (s is { Online: true }) SendToSession(s, new DismissMsg { MsgId = m.MsgId, Reason = $"confirmed on {c.Reg.Machine}" });
             }
         }
         else if (reason == CloseReason.Timeout && !RecipientStates.IsFinal(rec.State))
@@ -348,7 +348,7 @@ public sealed class RouterServer : IDisposable
     {
         var data = _sound.Data;
         var (hash, _, _) = _sound.Info;
-        if (data is null || hash is null) { Answer(c, new AckMsg { Ok = false, Error = "kein Alarmton hinterlegt" }); return; }
+        if (data is null || hash is null) { Answer(c, new AckMsg { Ok = false, Error = "no alarm sound stored" }); return; }
         int offset = Math.Clamp(m.Offset, 0, data.Length);
         int len = Math.Min(Protocol.SoundChunkSize, data.Length - offset);
         Answer(c, new SoundChunkMsg { Hash = hash, Offset = offset, Total = data.Length, Data = data.AsSpan(offset, len).ToArray() });
@@ -358,21 +358,21 @@ public sealed class RouterServer : IDisposable
     {
         var text = (m.Text ?? "").Replace("\r\n", "\n");
         var title = Clean(m.Title, Protocol.MaxTitleLength);
-        if (text.Trim().Length == 0) return new SendResultMsg { Ok = false, Error = "Der Text ist leer." };
-        if (text.Length > _cfg.MaxTextLength) return new SendResultMsg { Ok = false, Error = $"Der Text ist länger als {_cfg.MaxTextLength} Zeichen." };
-        if (m.TimeoutSeconds is < 0 or > 7 * 86400) return new SendResultMsg { Ok = false, Error = "Anzeigedauer muss zwischen 0 und 604800 Sekunden liegen." };
+        if (text.Trim().Length == 0) return new SendResultMsg { Ok = false, Error = "The text is empty." };
+        if (text.Length > _cfg.MaxTextLength) return new SendResultMsg { Ok = false, Error = $"The text is longer than {_cfg.MaxTextLength} characters." };
+        if (m.TimeoutSeconds is < 0 or > 7 * 86400) return new SendResultMsg { Ok = false, Error = "Display time must be between 0 and 604800 seconds." };
         var format = m.Format == "plain" ? "plain" : "markup";
-        if (m.To.Count == 0) return new SendResultMsg { Ok = false, Error = "Kein Empfänger angegeben." };
+        if (m.To.Count == 0) return new SendResultMsg { Ok = false, Error = "No recipient given." };
 
         var known = _db.KnownUpns();
         var res = _groups.Resolve(m.To, known);
         if (_groups.LoadError != null) _log.Warn(_groups.LoadError);
         if (res.UnknownGroups.Count > 0)
-            return new SendResultMsg { Ok = false, Error = $"Unbekannte Gruppe(n): {string.Join(", ", res.UnknownGroups)}" };
+            return new SendResultMsg { Ok = false, Error = $"Unknown group(s): {string.Join(", ", res.UnknownGroups)}" };
         if (res.Invalid.Count > 0)
-            return new SendResultMsg { Ok = false, Error = $"Ungültige Empfänger (UPN oder @Gruppe erwartet): {string.Join(", ", res.Invalid)}" };
+            return new SendResultMsg { Ok = false, Error = $"Invalid recipients (UPN or @group expected): {string.Join(", ", res.Invalid)}" };
         if (res.Users.Count == 0)
-            return new SendResultMsg { Ok = false, Error = "Die Empfängerangabe ergibt keinen Benutzer." };
+            return new SendResultMsg { Ok = false, Error = "The recipients do not resolve to any user." };
 
         var now = Protocol.Now;
         var expires = now + (_cfg.OfflineQueueHours > 0 ? _cfg.OfflineQueueHours * 3600_000L : 120_000L);
@@ -382,8 +382,8 @@ public sealed class RouterServer : IDisposable
         _db.InsertMessage(row, res.Users);
         var online = _db.OnlineSessions().Where(s => res.Users.Contains(s.Upn)).ToList();
         var unknown = res.Users.Where(u => !known.Contains(u, StringComparer.OrdinalIgnoreCase)).ToList();
-        _log.Info($"Nachricht {row.Id} von {c.Reg.Identity} ({m.Severity.Upper()}) an {row.Targets} → {res.Users.Count} Benutzer, " +
-                  $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unbekannt: {string.Join(", ", unknown)}" : ""));
+        _log.Info($"Message {row.Id} from {c.Reg.Identity} ({m.Severity.Upper()}) to {row.Targets} → {res.Users.Count} user(s), " +
+                  $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
         _wake.Release();
         return new SendResultMsg { Ok = true, MsgId = row.Id, Recipients = res.Users.ToList(), UnknownUsers = unknown, OnlineClients = online.Count };
     }
@@ -391,7 +391,7 @@ public sealed class RouterServer : IDisposable
     private QueryResultMsg OnQuery(Ctx c, QueryMsg q)
     {
         var msg = _db.GetMessage(q.MsgId);
-        if (msg is null || msg.SenderKey != c.KeyHex) return new QueryResultMsg { Ok = false, MsgId = q.MsgId, Error = "Nachricht nicht gefunden" };
+        if (msg is null || msg.SenderKey != c.KeyHex) return new QueryResultMsg { Ok = false, MsgId = q.MsgId, Error = "Message not found" };
         return BuildQueryResult(_db, msg);
     }
 
@@ -428,7 +428,7 @@ public sealed class RouterServer : IDisposable
             {
                 lock (_gate) Tick(Protocol.Now);
             }
-            catch (Exception ex) { _log.Error($"Zustellung: {ex}"); }
+            catch (Exception ex) { _log.Error($"Delivery: {ex}"); }
         }
     }
 
@@ -438,16 +438,16 @@ public sealed class RouterServer : IDisposable
         {
             _lastHousekeeping = now;
             int off = _db.MarkStaleSessionsOffline(now - _cfg.OfflineAfterSeconds * 1000L);
-            if (off > 0) _log.Info($"{off} Client(s) ohne Meldung seit {_cfg.OfflineAfterSeconds} s → offline");
+            if (off > 0) _log.Info($"{off} client(s) without contact for {_cfg.OfflineAfterSeconds} s → offline");
             int exp = _db.ExpireRecipients(now);
-            if (exp > 0) _log.Info($"{exp} Zustellung(en) abgelaufen (Benutzer nicht online)");
+            if (exp > 0) _log.Info($"{exp} delivery(ies) expired (user not online)");
         }
         if (now - _lastCleanup >= 3600_000)
         {
             _lastCleanup = now;
             int del = _db.Cleanup(now - _cfg.HistoryDays * 86400_000L);
             _db.DeleteOldSessions(now - 30L * 86400_000);
-            if (del > 0) _log.Info($"{del} alte Nachricht(en) aus der Historie gelöscht");
+            if (del > 0) _log.Info($"{del} old message(s) deleted from the history");
         }
 
         var open = _db.OpenRecipients(now);
@@ -482,7 +482,7 @@ public sealed class RouterServer : IDisposable
                     SentAt = msg.CreatedAt,
                     Recipient = rec.Upn,
                 });
-                if (d is null) _log.Debug($"Nachricht {msg.Id} → {rec.Upn} auf {s.Machine}");
+                if (d is null) _log.Debug($"Message {msg.Id} → {rec.Upn} on {s.Machine}");
             }
         }
     }

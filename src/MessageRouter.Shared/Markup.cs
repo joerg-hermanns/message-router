@@ -5,11 +5,11 @@ namespace MessageRouter.Shared;
 /// <summary>
 /// The small formatting language of message texts ("markup", the default format):
 /// <code>
-/// # Überschrift            ## kleinere Überschrift
-/// - Aufzählung  (oder * )  ---  (Trennlinie)
-/// **fett**  *kursiv*  __unterstrichen__  ~~durchgestrichen~~  `Code`
-/// [red]rot[/red]  – Farben: red, green, blue, orange, gray, purple
-/// \*  – Zeichen ohne Formatierung
+/// # Heading                ## smaller heading
+/// - bullet  (or * )  ---  (horizontal rule)
+/// **bold**  *italic*  __underlined__  ~~strikethrough~~  `code`
+/// [red]red[/red]  – colors: red, green, blue, orange, gray, purple
+/// \*  – character without formatting
 /// </code>
 /// Line breaks are kept. Unclosed formatting ends at the end of the line.
 /// </summary>

@@ -1,4 +1,4 @@
-# Message Router
+﻿# Message Router
 
 A small **internal pop-up messaging system** for Windows networks: a central server (Windows service) delivers short
 messages to logged-on users – addressed by their **UPN** or as a **@group** – and shows them as a pop-up window,
@@ -9,7 +9,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 ```
  mrsend.exe / send-popup.ps1                Server (Windows service)                     Clients (portable EXE)
  (e.g. under MailRouter Executor)           MessageRouterServer.exe                      MessageRouter.exe (tray)
-   send --to @it --title … ──UDP 47800──►   ├─ registrations (approve / reject)  ──UDP──►  pop-up  ─► "Bestätigen"
+   send --to @it --title … ──UDP 47800──►   ├─ registrations (approve / reject)  ──UDP──►  pop-up  ─► "Confirm"   
                                             ├─ groups.json (@it → UPNs)           ◄─UDP──  received / confirmed
                                             ├─ history + state per client (SQLite)
                                             └─ alarm sound for CRITICAL           ──UDP──►  downloaded if changed
@@ -137,18 +137,18 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 - **Several clients on one computer** (several users, Remote Desktop / terminal servers): each one uses its own
   dynamic UDP port and tells the server about it together with all its IP addresses. The server sends to every
   address and ignores errors; duplicates are discarded by the client.
-- **Autostart**: tray menu → *Mit Windows starten* (an entry in the user's `Run` key), the command line (below) – or a
+- **Autostart**: tray menu → *Start with Windows* (an entry in the user's `Run` key), the command line (below) – or a
   logon script / GPO.
 - **Always visible**: on Windows 11 the client switches its tray icon to "always show in the task bar" at every start
   (`IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`), so it does not disappear in the `^` overflow.
   Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
-- **Tray menu**: status, *Nachrichtenverlauf* (all received messages), *Info* (UPN, port, addresses, key
-  fingerprints), *Neu verbinden*, *Beenden*.
+- **Tray menu**: status, *Message history* (all received messages), *About* (UPN, port, addresses, key
+  fingerprints), *Reconnect*, *Exit*.
 - **Pop-up**: subject in the title bar; sender, time, severity icon (LOW blue *i*, MEDIUM yellow *!*, HIGH orange
-  triangle, CRITICAL red octagon); text; countdown (stops while the mouse is over the window) and **Bestätigen**.
+  triangle, CRITICAL red octagon); text; countdown (stops while the mouse is over the window) and **Confirm**.
   Display time 0 = stays until the user confirms. Closing with × counts as confirming. Confirming on one computer
   closes the same message on the user's other computers. HIGH and CRITICAL take the focus and flash in the task bar;
-  CRITICAL plays the alarm sound in a loop (*Ton aus* stops it).
+  CRITICAL plays the alarm sound in a loop (*Mute alarm* stops it).
 - Command line: `--server NAME[:PORT]`, `--port N`, `--config FILE`, `--data FOLDER`, `--reset-server-key` (forget the
   remembered server key after the server was set up anew).
 
@@ -196,7 +196,7 @@ Every new client key and every new sender is **pending** until an administrator 
 .\MessageRouterServer.exe delete  DFBEE47CF465E9D4     # forget it – it has to be approved again
 ```
 
-The client shows its ID and key fingerprint under *Info*, the send tool prints them – compare them if in doubt.
+The client shows its ID and key fingerprint under *About*, the send tool prints them – compare them if in doubt.
 A key that later claims another UPN needs a new approval. `autoApprove` in `server.json` approves clients by UPN
 pattern automatically (senders always need an administrator).
 
@@ -212,9 +212,9 @@ pattern automatically (senders always need an administrator).
 ```jsonc
 {
   "it": ["admin1@hego.de", "admin2@hego.de"],
-  "alle": ["*"],                          // patterns match the UPNs of approved clients
+  "all": ["*"],                           // patterns match the UPNs of approved clients
   "vertrieb": ["*@vertrieb.hego.de"],
-  "bereitschaft": ["@it", "chef@hego.de"] // groups may contain groups
+  "oncall": ["@it", "head-of-it@hego.de"] // groups may contain groups
 }
 ```
 
@@ -225,7 +225,7 @@ Senders address a group as `@it`, a user by UPN, several targets separated by `,
 
 ```powershell
 mrsend send --to @it --title "Wartung heute 18:00" --severity MEDIUM --timeout 120 --text "Zeile 1\nZeile 2"
-mrsend send --to max@hego.de,@bereitschaft --title "Server down" --severity CRITICAL --timeout 0 --text-file meldung.txt
+mrsend send --to max@hego.de,@oncall --title "Server down" --severity CRITICAL --timeout 0 --text-file alert.txt
 Get-Content meldung.txt | mrsend send --to @it --title "Info" --text-file -
 mrsend send --message-file nachricht.json          # all fields in one UTF-8 JSON file (best for scripts)
 mrsend status 8d3c32d3cfa13f1f                     # state per recipient and client
@@ -254,7 +254,7 @@ mrsend configure --server messagerouter.hego.intra --port 47800 [--fingerprint "
 ```
 The sender key lives in `%LOCALAPPDATA%\MessageRouter\sender` of the account that runs it (DPAPI for that account).
 
-**First run:** `mrsend` creates its key, registers and exits with code **3** ("wartet auf Bestätigung … approve
+**First run:** `mrsend` creates its key, registers and exits with code **3** ("is waiting for approval … approve
 &lt;ID&gt;"). Approve it on the server once; from then on it sends. Exit codes: 0 ok · 1 wrong call · 2 error / server
 not reachable · 3 sender not approved · 4 not delivered in time (`--wait`).
 
@@ -415,10 +415,10 @@ interface – registration, approval, sending to groups, delivery, retries, ackn
 | Symptom | Cause |
 |---|---|
 | tray: *Server … nicht erreichbar* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |
-| tray: *wartet auf Bestätigung* | `MessageRouterServer clients pending` → `approve <ID>` |
-| tray: *Server-Schlüssel stimmt nicht* | the server was set up anew (new key) – or someone else answers. If expected: client `--reset-server-key` or set `serverFingerprint` |
+| tray: *waiting for approval* | `MessageRouterServer clients pending` → `approve <ID>` |
+| tray: *Server key mismatch* | the server was set up anew (new key) – or someone else answers. If expected: client `--reset-server-key` or set `serverFingerprint` |
 | `mrsend` exit 3 | sender not approved yet (ID in the output) |
-| `mrsend` exit 2, *Uhrzeit weicht ab* in `server.log` | clocks differ by more than 10 minutes |
+| `mrsend` exit 2, *clock differs* in `server.log` | clocks differ by more than 10 minutes |
 | message stays *offen* (`show`) | the user is not online – it is delivered when they log on (within `offlineQueueHours`) |
 | message arrives late | the client was just approved or came online – it reports every 25 s |
 | no sound for CRITICAL | sound muted on the PC, or the file cannot be played (`client.log`) |

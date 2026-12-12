@@ -55,9 +55,9 @@ public sealed class SoundStore
     public void Set(string source)
     {
         var ext = Path.GetExtension(source).ToLowerInvariant();
-        if (!Extensions.Contains(ext)) throw new ArgumentException("Nur .wav und .mp3 werden unterstützt.");
+        if (!Extensions.Contains(ext)) throw new ArgumentException("Only .wav and .mp3 are supported.");
         var len = new FileInfo(source).Length;
-        if (len == 0 || len > Protocol.MaxSoundSize) throw new ArgumentException($"Die Datei muss zwischen 1 Byte und {Protocol.MaxSoundSize / 1024 / 1024} MB groß sein.");
+        if (len == 0 || len > Protocol.MaxSoundSize) throw new ArgumentException($"The file must be between 1 byte and {Protocol.MaxSoundSize / 1024 / 1024} MB in size.");
         Directory.CreateDirectory(_dir);
         Clear();
         File.Copy(source, Path.Combine(_dir, "alarm" + ext), overwrite: true);

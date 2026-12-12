@@ -31,9 +31,9 @@ internal sealed class TrayPromoter : IDisposable
     {
         _timer.Stop();
         try { if (!_done) _done = Promote(Environment.ProcessPath!, _log); }
-        catch (Exception ex) { _log.Debug($"Taskleiste: {ex.Message}"); }
+        catch (Exception ex) { _log.Debug($"Taskbar: {ex.Message}"); }
         if (++_step < _delays.Length) { _timer.Interval = _delays[_step]; _timer.Start(); }
-        else if (!_done) _log.Debug("Taskleiste: kein Eintrag unter NotifyIconSettings gefunden (Windows 10?).");
+        else if (!_done) _log.Debug("Taskbar: no entry found under NotifyIconSettings (Windows 10?).");
     }
 
     /// <summary>Sets IsPromoted=1 for every icon entry of this program. True when an entry was found.</summary>
@@ -53,7 +53,7 @@ internal sealed class TrayPromoter : IDisposable
             found = true;
             if (k.GetValue("IsPromoted") is int v && v == 1) continue;
             k.SetValue("IsPromoted", 1, RegistryValueKind.DWord);
-            log.Info("Tray-Symbol in der Taskleiste dauerhaft sichtbar geschaltet.");
+            log.Info("Tray icon pinned permanently to the taskbar.");
         }
         return found;
     }

@@ -19,7 +19,7 @@ public static class JsonConfig
     {
         if (!File.Exists(path)) return null;
         var node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocOptions);
-        return node as JsonObject ?? throw new InvalidDataException($"{path}: ein JSON-Objekt {{ … }} erwartet");
+        return node as JsonObject ?? throw new InvalidDataException($"{path}: expected a JSON object {{ … }}");
     }
 
     public static JsonObject Merge(params JsonObject?[] layers)
@@ -85,7 +85,7 @@ public static class JsonConfig
     {
         var n = Fingerprint.Normalize(fp);
         if (n.Length != 64 || fp.Any(c => !Uri.IsHexDigit(c) && c is not (' ' or ':' or '-')))
-            throw new FormatException($"Fingerprint ungültig: '{fp}' – erwartet werden 64 Hex-Ziffern (MessageRouterServer fingerprint).");
+            throw new FormatException($"Invalid fingerprint: '{fp}' – expected 64 hex digits (MessageRouterServer fingerprint).");
         return fp.Trim();
     }
 }

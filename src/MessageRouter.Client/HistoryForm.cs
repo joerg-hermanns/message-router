@@ -17,7 +17,7 @@ internal sealed class HistoryForm : Form
     {
         _store = store;
         _fontSize = fontSize;
-        Text = "Message Router – Nachrichtenverlauf";
+        Text = "Message Router – Message history";
         Size = new Size(900, 600);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9f);
@@ -29,10 +29,10 @@ internal sealed class HistoryForm : Form
             View = View.Details, FullRowSelect = true, MultiSelect = false, Dock = DockStyle.Fill, SmallImageList = _icons,
             HideSelection = false,
         };
-        _list.Columns.Add("Empfangen", 130);
-        _list.Columns.Add("Schwere", 80);
-        _list.Columns.Add("Von", 140);
-        _list.Columns.Add("Betreff / Text", 380);
+        _list.Columns.Add("Received", 130);
+        _list.Columns.Add("Severity", 80);
+        _list.Columns.Add("From", 140);
+        _list.Columns.Add("Subject / Text", 380);
         _list.Columns.Add("Status", 110);
         _list.SelectedIndexChanged += (_, _) => ShowSelected();
 
@@ -60,7 +60,7 @@ internal sealed class HistoryForm : Form
         {
             var preview = (string.IsNullOrWhiteSpace(h.Title) ? "" : h.Title + " – ") + Markup.ToPlain(h.Text, h.Format).Replace('\n', ' ');
             var item = new ListViewItem([
-                Protocol.FromUnixMs(h.ReceivedAt).ToLocalTime().ToString("dd.MM.yyyy HH:mm"),
+                Protocol.FromUnixMs(h.ReceivedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
                 h.Severity.Upper(), h.From, preview.Length > 120 ? preview[..120] + "…" : preview, StateDe(h),
             ]) { Tag = h.MsgId, ImageKey = h.Severity.ToString() };
             if (h.State == "open") item.Font = new Font(_list.Font, FontStyle.Bold);
@@ -73,10 +73,10 @@ internal sealed class HistoryForm : Form
 
     private static string StateDe(HistoryEntry h) => h.State switch
     {
-        "open" => "offen",
-        CloseReason.Confirmed => "bestätigt " + Time(h.ClosedAt),
-        CloseReason.Timeout => "Zeit abgelaufen",
-        CloseReason.Dismissed => "anderswo bestätigt",
+        "open" => "open",
+        CloseReason.Confirmed => "confirmed " + Time(h.ClosedAt),
+        CloseReason.Timeout => "timeout",
+        CloseReason.Dismissed => "confirmed elsewhere",
         _ => h.State,
     };
 
@@ -87,8 +87,8 @@ internal sealed class HistoryForm : Form
         if (_list.SelectedItems.Count == 0) { _detail.Clear(); return; }
         var h = _store.Get((string)_list.SelectedItems[0].Tag!);
         if (h is null) return;
-        var head = $"# {(string.IsNullOrWhiteSpace(h.Title) ? "(ohne Betreff)" : Escape(h.Title))}\n" +
-                   $"[gray]Von {Escape(h.From)} · {Protocol.FromUnixMs(h.SentAt > 0 ? h.SentAt : h.ReceivedAt).ToLocalTime():dd.MM.yyyy HH:mm} · {h.Severity.Upper()}[/gray]\n---\n";
+        var head = $"# {(string.IsNullOrWhiteSpace(h.Title) ? "(no subject)" : Escape(h.Title))}\n" +
+                   $"[gray]From {Escape(h.From)} · {Protocol.FromUnixMs(h.SentAt > 0 ? h.SentAt : h.ReceivedAt).ToLocalTime():yyyy-MM-dd HH:mm} · {h.Severity.Upper()}[/gray]\n---\n";
         var text = h.Format == "plain" ? Escape(h.Text) : h.Text;
         _detail.Rtf = Markup.ToRtf(head + text, "markup", _fontSize);
     }

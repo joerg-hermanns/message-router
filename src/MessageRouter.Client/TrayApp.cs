@@ -32,24 +32,24 @@ internal sealed class TrayApp : ApplicationContext
         _core = new ClientCore(cfg, _store, log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         _alarm = new AlarmPlayer(() => _core.SoundFile, cfg.DataDir, log);
 
-        _statusItem = new ToolStripMenuItem("verbinde …") { Enabled = false };
-        _autostartItem = new ToolStripMenuItem("Mit Windows starten", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled() };
+        _statusItem = new ToolStripMenuItem("connecting …") { Enabled = false };
+        _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled() };
         if (Setup.MachineAutostart() != null)
         {
             // started for all users by the administrator – not switchable per user
             _autostartItem.Checked = true;
             _autostartItem.Enabled = false;
-            _autostartItem.ToolTipText = "für alle Benutzer eingerichtet (MessageRouter.exe --autostart off --all-users)";
+            _autostartItem.ToolTipText = "set up for all users (MessageRouter.exe --autostart off --all-users)";
         }
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Nachrichtenverlauf …", null, (_, _) => ShowHistory());
-        menu.Items.Add("Info …", null, (_, _) => ShowInfo());
-        menu.Items.Add("Neu verbinden", null, (_, _) => _core.Reconnect());
+        menu.Items.Add("Message history …", null, (_, _) => ShowHistory());
+        menu.Items.Add("About …", null, (_, _) => ShowInfo());
+        menu.Items.Add("Reconnect", null, (_, _) => _core.Reconnect());
         menu.Items.Add(_autostartItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Beenden", null, (_, _) => ExitThread());
+        menu.Items.Add("Exit", null, (_, _) => ExitThread());
 
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => ShowHistory();
@@ -74,14 +74,14 @@ internal sealed class TrayApp : ApplicationContext
         if (st != _lastState)
         {
             if (st == ConnState.Pending)
-                _tray.ShowBalloonTip(8000, "Message Router", $"Angemeldet als {_core.Upn}. Der Administrator muss diesen Client noch bestätigen (ID {_core.KeyShortId}).", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(8000, "Message Router", $"Registered as {_core.Upn}. This client is waiting for approval by the administrator (ID {_core.KeyShortId}).", ToolTipIcon.Info);
             else if (st == ConnState.Online && _lastState == ConnState.Pending)
-                _tray.ShowBalloonTip(5000, "Message Router", "Der Client wurde bestätigt und empfängt jetzt Nachrichten.", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(5000, "Message Router", "This client has been approved and now receives messages.", ToolTipIcon.Info);
             else if (st == ConnState.Rejected)
-                _tray.ShowBalloonTip(8000, "Message Router", "Dieser Client wurde vom Administrator abgelehnt.", ToolTipIcon.Warning);
+                _tray.ShowBalloonTip(8000, "Message Router", "This client has been rejected by the administrator.", ToolTipIcon.Warning);
             else if (st == ConnState.KeyMismatch)
-                _tray.ShowBalloonTip(15000, "Message Router – Sicherheitswarnung",
-                    "Der Server meldet sich mit einem anderen Schlüssel als bisher. Bitte den Administrator informieren.", ToolTipIcon.Error);
+                _tray.ShowBalloonTip(15000, "Message Router – Security warning",
+                    "The server presented a different key than before. Please inform the administrator.", ToolTipIcon.Error);
         }
         _lastState = st;
     }
@@ -105,7 +105,7 @@ internal sealed class TrayApp : ApplicationContext
         popup.Show();
         if (e.Severity == Severity.Critical) _alarm.Start(e.MsgId);
         UpdateIcon();
-        _log.Info($"Nachricht {e.MsgId} angezeigt ({e.Severity.Upper()}, von {e.From})");
+        _log.Info($"Message {e.MsgId} shown ({e.Severity.Upper()}, from {e.From})");
     }
 
     private void OnPopupClosed(PopupForm p, string reason)
@@ -113,7 +113,7 @@ internal sealed class TrayApp : ApplicationContext
         _popups.Remove(p);
         _alarm.Stop(p.Entry.MsgId);
         _core.ReportClosed(p.Entry.MsgId, reason);
-        _log.Info($"Nachricht {p.Entry.MsgId} geschlossen: {reason}");
+        _log.Info($"Message {p.Entry.MsgId} closed: {reason}");
         Relayout();
         UpdateIcon();
     }
@@ -160,18 +160,18 @@ internal sealed class TrayApp : ApplicationContext
     private void ShowInfo()
     {
         var text =
-            $"Benutzer (UPN):   {_core.Upn}\n" +
-            $"Rechner:          {_core.Machine}\n" +
+            $"User (UPN):       {_core.Upn}\n" +
+            $"Computer:         {_core.Machine}\n" +
             $"Status:           {_core.StateText}\n" +
             $"Server:           {_cfg.Server}  ({_core.ServerEndPoint ?? "–"})\n" +
-            $"Eigener UDP-Port: {_core.LocalPort}\n" +
-            $"Adressen:         {string.Join(", ", Net.LocalAddresses())}\n\n" +
-            $"Client-ID:        {_core.KeyShortId}\n" +
-            $"Client-Schlüssel: {_core.KeyFingerprint}\n" +
-            $"Server-Schlüssel: {_core.ServerFingerprint ?? "–"}\n\n" +
-            $"Datenordner:      {_cfg.DataDir}\n" +
+            $"Local UDP port:   {_core.LocalPort}\n" +
+            $"Addresses:        {string.Join(", ", Net.LocalAddresses())}\n\n" +
+            $"Client ID:        {_core.KeyShortId}\n" +
+            $"Client key:       {_core.KeyFingerprint}\n" +
+            $"Server key:       {_core.ServerFingerprint ?? "–"}\n\n" +
+            $"Data folder:      {_cfg.DataDir}\n" +
             $"Version:          {Application.ProductVersion}";
-        MessageBox.Show(text, "Message Router – Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(text, "Message Router – About", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private static bool AutostartEnabled()

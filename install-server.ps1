@@ -1,41 +1,41 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installiert, aktualisiert oder entfernt den Message Router Server als Windows-Dienst.
+    Installs, updates or removes the Message Router server as a Windows service.
 
 .DESCRIPTION
-    In einer PowerShell als Administrator, im Ordner mit MessageRouterServer.exe (z. B. dem entpackten dist-Ordner):
+    In a PowerShell as administrator, in the folder containing MessageRouterServer.exe (e.g. the unpacked dist folder):
 
-        .\install-server.ps1                                  # Port 47800, Programm in C:\Program Files\MessageRouter
-        .\install-server.ps1 -Port 5000                       # anderer UDP-Port
-        .\install-server.ps1 -VirtualAccount                  # Dienst unter "NT SERVICE\MessageRouter" statt LocalSystem
-        .\install-server.ps1 -User "HEGO\svc-msgrouter" -Credential (Get-Credential)   # eigenes Dienstkonto
-        .\install-server.ps1 -SoundFile D:\alarm.wav          # Alarmton für CRITICAL gleich mit hinterlegen
-        .\install-server.ps1 -Uninstall                       # Dienst + Firewall-Regel + Programmordner entfernen
-        .\install-server.ps1 -Uninstall -RemoveData           # zusätzlich Daten (Schlüssel, Historie, Freigaben) löschen
+        .\install-server.ps1                                  # port 47800, program in C:\Program Files\MessageRouter
+        .\install-server.ps1 -Port 5000                       # different UDP port
+        .\install-server.ps1 -VirtualAccount                  # service as "NT SERVICE\MessageRouter" instead of LocalSystem
+        .\install-server.ps1 -User "HEGO\svc-msgrouter" -Credential (Get-Credential)   # own service account
+        .\install-server.ps1 -SoundFile D:\alarm.wav          # also set the alarm sound for CRITICAL
+        .\install-server.ps1 -Uninstall                       # remove service + firewall rule + program folder
+        .\install-server.ps1 -Uninstall -RemoveData           # also delete data (keys, history, approvals)
 
-    Schritte: MessageRouterServer.exe nach -InstallDir kopieren (nur für Administratoren änderbar), Datenordner
-    anlegen (server.json, groups.json, Server-Schlüssel, Datenbank; Rechte nur Administratoren und SYSTEM),
-    Dienst "MessageRouter" einrichten (Autostart, Neustart nach Absturz), Firewall-Regel für den UDP-Port, starten.
+    Steps: copy MessageRouterServer.exe to -InstallDir (writable by administrators only), create the data folder
+    (server.json, groups.json, server key, database; access for administrators and SYSTEM only),
+    set up the service "MessageRouter" (automatic start, restart after a crash), firewall rule for the UDP port, start.
 
-    Erneut ausführen = Update: der Dienst wird angehalten, die neue EXE kopiert und wieder gestartet.
-    server.json, groups.json, Schlüssel, Freigaben und Historie bleiben erhalten.
+    Running it again = update: the service is stopped, the new EXE copied and the service started again.
+    server.json, groups.json, keys, approvals and history are kept.
 
-    Ist das Skript nicht als Administrator gestartet, fragt es per UAC nach erhöhten Rechten.
+    If the script is not started as administrator, it asks for elevation via UAC.
 #>
 param(
     [string]$InstallDir = "$env:ProgramFiles\MessageRouter",
     [string]$DataDir = "$env:ProgramData\MessageRouter",
-    [int]$Port = 0,                     # 0 = beibehalten (neu: 47800)
+    [int]$Port = 0,                     # 0 = keep (new install: 47800)
     [switch]$VirtualAccount,            # NT SERVICE\MessageRouter
-    [string]$User = '',                 # anderes Dienstkonto (Domäne\Konto); Kennwort per -Credential
+    [string]$User = '',                 # other service account (domain\account); password via -Credential
     [pscredential]$Credential,
     [string]$SoundFile = '',
     [switch]$NoFirewall,
     [switch]$NoStart,
     [switch]$Uninstall,
     [switch]$RemoveData,
-    [string]$Source = ''                # Ordner mit MessageRouterServer.exe (Standard: Ordner dieses Skripts)
+    [string]$Source = ''                # folder containing MessageRouterServer.exe (default: this script's folder)
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
@@ -45,8 +45,8 @@ $ExeName = 'MessageRouterServer.exe'
 # ---------------------------------------------------------------------------------------- administrator?
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    if ($Credential) { throw 'Bitte die PowerShell als Administrator starten (mit -Credential ist kein automatisches Hochstufen möglich).' }
-    Write-Host 'Administratorrechte nötig – starte erneut mit UAC-Abfrage …'
+    if ($Credential) { throw 'Please start PowerShell as administrator (automatic elevation is not possible with -Credential).' }
+    Write-Host 'Administrator rights required – restarting with UAC prompt …'
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', "`"$PSCommandPath`"")
     foreach ($kv in $PSBoundParameters.GetEnumerator()) {
         if ($kv.Value -is [switch]) { if ($kv.Value) { $argList += "-$($kv.Key)" } }
@@ -61,7 +61,7 @@ function Invoke-Server {
     param([string[]]$Arguments, [switch]$AllowFail)
     $exe = Join-Path $InstallDir $ExeName
     & $exe @Arguments --data $DataDir
-    if ($LASTEXITCODE -ne 0 -and -not $AllowFail) { throw "$ExeName $($Arguments -join ' ') ist fehlgeschlagen (Exit-Code $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0 -and -not $AllowFail) { throw "$ExeName $($Arguments -join ' ') failed (exit code $LASTEXITCODE)." }
 }
 
 function Get-Svc { Get-Service -Name $ServiceName -ErrorAction SilentlyContinue }
@@ -74,39 +74,39 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $InstallDir) {
         Start-Sleep 1
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
-        Write-Host "Programmordner entfernt: $InstallDir"
+        Write-Host "Program folder removed: $InstallDir"
     }
     if ($RemoveData) {
         if (Test-Path -LiteralPath $DataDir) {
             Remove-Item -LiteralPath $DataDir -Recurse -Force
-            Write-Host "Datenordner entfernt: $DataDir (Server-Schlüssel, Freigaben, Historie)"
+            Write-Host "Data folder removed: $DataDir (server key, approvals, history)"
         }
     }
     elseif (Test-Path -LiteralPath $DataDir) {
-        Write-Host "Datenordner bleibt erhalten: $DataDir  (löschen mit -Uninstall -RemoveData)"
+        Write-Host "Data folder kept: $DataDir  (delete with -Uninstall -RemoveData)"
     }
-    Write-Host 'Message Router Server entfernt.'
+    Write-Host 'Message Router server removed.'
     return
 }
 
 # ---------------------------------------------------------------------------------------- checks
 if (-not $Source) { $Source = $PSScriptRoot }
 $srcExe = Join-Path $Source $ExeName
-if (-not (Test-Path -LiteralPath $srcExe)) { throw "$ExeName nicht gefunden in $Source (Parameter -Source)." }
+if (-not (Test-Path -LiteralPath $srcExe)) { throw "$ExeName not found in $Source (parameter -Source)." }
 if ($InstallDir -like "$env:SystemDrive\Users\*") {
-    Write-Warning ("Der Programmordner liegt in einem Benutzerprofil. Der Dienst startet die EXE mit seinen Rechten – " +
-                   "wer sie ändern kann, kann Code als Dienstkonto ausführen. Empfohlen: $env:ProgramFiles\MessageRouter")
+    Write-Warning ("The program folder is inside a user profile. The service starts the EXE with its own rights – " +
+                   "anyone who can change it can run code as the service account. Recommended: $env:ProgramFiles\MessageRouter")
 }
-if ($VirtualAccount -and $User) { throw '-VirtualAccount und -User nicht zusammen angeben.' }
+if ($VirtualAccount -and $User) { throw 'Do not specify -VirtualAccount and -User together.' }
 if ($Credential -and -not $User) { $User = $Credential.UserName }
 if ($VirtualAccount) { $User = "NT SERVICE\$ServiceName" }
-if ($SoundFile -and -not (Test-Path -LiteralPath $SoundFile)) { throw "Alarmton nicht gefunden: $SoundFile" }
+if ($SoundFile -and -not (Test-Path -LiteralPath $SoundFile)) { throw "Alarm sound not found: $SoundFile" }
 
 # ---------------------------------------------------------------------------------------- copy program
 $svc = Get-Svc
 $update = [bool]$svc
 if ($svc -and $svc.Status -ne 'Stopped') {
-    Write-Host 'Dienst wird angehalten …'
+    Write-Host 'Stopping service …'
     Stop-Service -Name $ServiceName -Force
     $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
 }
@@ -116,7 +116,7 @@ $same = (Test-Path -LiteralPath $dstExe) -and ((Resolve-Path -LiteralPath $srcEx
 if (-not $same) {
     for ($i = 0; ; $i++) {
         try { Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force; break }
-        catch { if ($i -ge 10) { throw "Kopieren nach $dstExe fehlgeschlagen: $($_.Exception.Message)" }; Start-Sleep 1 }   # the stopped process may still hold the file
+        catch { if ($i -ge 10) { throw "Copying to $dstExe failed: $($_.Exception.Message)" }; Start-Sleep 1 }   # the stopped process may still hold the file
     }
     foreach ($f in 'install-server.ps1', 'README.md') {
         $p = Join-Path $Source $f
@@ -124,7 +124,7 @@ if (-not $same) {
     }
 }
 Get-ChildItem -LiteralPath $InstallDir -File | Unblock-File
-Write-Host "Programm: $dstExe"
+Write-Host "Program: $dstExe"
 
 # ---------------------------------------------------------------------------------------- data folder, port, service
 $initArgs = @('init')
@@ -144,7 +144,7 @@ if (-not $NoStart) {
     Start-Service -Name $ServiceName
     (Get-Svc).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
     Start-Sleep 2
-    if ((Get-Svc).Status -ne 'Running') { throw "Der Dienst läuft nicht – siehe $DataDir\server.log und die Ereignisanzeige." }
+    if ((Get-Svc).Status -ne 'Running') { throw "The service is not running – see $DataDir\server.log and the Event Viewer." }
 }
 
 # ---------------------------------------------------------------------------------------- summary
@@ -155,17 +155,17 @@ try {
 } catch { }
 $fp = (& $dstExe fingerprint --data $DataDir) -join ''
 Write-Host ''
-Write-Host "Message Router Server $(if ($update) { 'aktualisiert' } else { 'installiert' })."
-Write-Host "  Dienst        : $ServiceName ($((Get-Svc).Status), Konto: $(if ($User) { $User } else { 'LocalSystem' }))"
-Write-Host "  UDP-Port      : $cfgPort$(if ($NoFirewall) { ' (keine Firewall-Regel angelegt)' })"
-Write-Host "  Programm      : $InstallDir"
-Write-Host "  Daten         : $DataDir"
+Write-Host "Message Router Server $(if ($update) { 'updated' } else { 'installed' })."
+Write-Host "  Service       : $ServiceName ($((Get-Svc).Status), account: $(if ($User) { $User } else { 'LocalSystem' }))"
+Write-Host "  UDP port      : $cfgPort$(if ($NoFirewall) { ' (no firewall rule created)' })"
+Write-Host "  Program       : $InstallDir"
+Write-Host "  Data          : $DataDir"
 Write-Host "  Fingerprint   : $fp"
 Write-Host ''
 if (-not $update) {
-    Write-Host 'Nächste Schritte:'
-    Write-Host "  1. DNS: A-Record oder CNAME 'messagerouter' (bzw. der Name aus der Client-Konfiguration) auf diesen Server."
-    Write-Host "  2. Gruppen in $DataDir\groups.json pflegen (wirkt sofort)."
-    Write-Host "  3. Clients starten, dann freigeben:  & '$dstExe' clients pending   /   approve <ID>"
-    Write-Host "  Optional: Fingerprint oben als ""serverFingerprint"" in MessageRouter.json / mrsend.json eintragen."
+    Write-Host 'Next steps:'
+    Write-Host "  1. DNS: A record or CNAME 'messagerouter' (or the name from the client configuration) pointing to this server."
+    Write-Host "  2. Maintain groups in $DataDir\groups.json (takes effect immediately)."
+    Write-Host "  3. Start the clients, then approve them:  & '$dstExe' clients pending   /   approve <ID>"
+    Write-Host "  Optional: enter the fingerprint above as ""serverFingerprint"" in MessageRouter.json / mrsend.json."
 }

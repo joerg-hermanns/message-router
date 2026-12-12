@@ -39,24 +39,24 @@ internal static class Cli
     private const string Usage = """
         Message Router Server
 
-        MessageRouterServer init [--port N]             Datenordner, Konfiguration, Server-Schlüssel anlegen
-        MessageRouterServer run                         im Vordergrund starten (Test; Strg+C beendet)
-        MessageRouterServer service install [--user KONTO [--password PW]] [--no-firewall] [--no-start]
+        MessageRouterServer init [--port N]             create data folder, configuration and server key
+        MessageRouterServer run                         run in the foreground (testing; Ctrl+C stops)
+        MessageRouterServer service install [--user ACCOUNT [--password PW]] [--no-firewall] [--no-start]
         MessageRouterServer service remove|start|stop|restart|status
-        MessageRouterServer fingerprint                 Fingerprint des Server-Schlüssels
-        MessageRouterServer set-port N                  UDP-Port ändern (danach: service install erneut, wegen Firewall)
+        MessageRouterServer fingerprint                 fingerprint of the server key
+        MessageRouterServer set-port N                  change the UDP port (then run service install again, for the firewall)
 
-        MessageRouterServer clients [pending|approved|rejected]   registrierte Clients und Sender
-        MessageRouterServer approve <ID|UPN|--all-pending>        Client / Sender bestätigen
-        MessageRouterServer reject  <ID|UPN|--all-pending>        ablehnen
-        MessageRouterServer delete  <ID>                          Registrierung löschen
-        MessageRouterServer online [--all]                        angemeldete Clients und seit wann
-        MessageRouterServer groups                                Gruppen und aufgelöste Mitglieder
-        MessageRouterServer history [--limit N] [--user UPN]      gesendete Nachrichten
-        MessageRouterServer show <Nachrichten-ID>                 Nachricht mit Zustellung je Client
-        MessageRouterServer sound set <datei.wav|.mp3> | clear | show   Alarmton für CRITICAL
+        MessageRouterServer clients [pending|approved|rejected]   registered clients and senders
+        MessageRouterServer approve <ID|UPN|--all-pending>        approve a client / sender
+        MessageRouterServer reject  <ID|UPN|--all-pending>        reject
+        MessageRouterServer delete  <ID>                          delete a registration
+        MessageRouterServer online [--all]                        clients online and since when
+        MessageRouterServer groups                                groups and their resolved members
+        MessageRouterServer history [--limit N] [--user UPN]      sent messages
+        MessageRouterServer show <message-ID>                     message with delivery per client
+        MessageRouterServer sound set <file.wav|.mp3> | clear | show   alarm sound for CRITICAL
 
-        Optionen: --data <Ordner> (Standard: %ProgramData%\MessageRouter, oder Umgebungsvariable MR_DATA)
+        Options: --data <folder> (default: %ProgramData%\MessageRouter, or environment variable MR_DATA)
         """;
 
     public static int Run(string[] argv)
@@ -110,7 +110,7 @@ internal static class Cli
                 case "fingerprint":
                 {
                     var cfg = ServerConfig.Load(dataDir);
-                    if (!File.Exists(cfg.KeyFile)) { Console.Error.WriteLine("Kein Server-Schlüssel – zuerst 'init'."); return 2; }
+                    if (!File.Exists(cfg.KeyFile)) { Console.Error.WriteLine("No server key – run 'init' first."); return 2; }
                     using var key = KeyPair.Load(cfg.KeyFile, DataProtectionScope.LocalMachine);
                     Console.WriteLine(key.Fingerprint);
                     return 0;
@@ -120,8 +120,8 @@ internal static class Cli
                     if (args.Count < 2 || !int.TryParse(args[1], out var port) || port is < 1 or > 65535)
                     { Console.Error.WriteLine("set-port <1-65535>"); return 1; }
                     Admin.SetPort(dataDir, port);
-                    Console.WriteLine("Danach: MessageRouterServer service install (passt die Firewall-Regel an und startet neu).");
-                    Console.WriteLine("Clients brauchen den neuen Port in ihrer Konfiguration (\"port\" oder \"server\": \"name:port\").");
+                    Console.WriteLine("Then: MessageRouterServer service install (updates the firewall rule and restarts).");
+                    Console.WriteLine("Clients need the new port in their configuration (\"port\" or \"server\": \"name:port\").");
                     return 0;
 
                 case "clients":
@@ -159,7 +159,7 @@ internal static class Cli
                 }
 
                 case "show":
-                    if (args.Count < 2) { Console.Error.WriteLine("show <Nachrichten-ID>"); return 1; }
+                    if (args.Count < 2) { Console.Error.WriteLine("show <message-ID>"); return 1; }
                     using (var db = OpenDb(dataDir)) return Admin.Show(db, args[1]);
 
                 case "sound":
@@ -170,22 +170,22 @@ internal static class Cli
                     {
                         case "set" when args.Count >= 3:
                             store.Set(args[2]);
-                            Console.WriteLine($"Alarmton gesetzt ({store.Info.Size} Bytes). Clients laden ihn bei der nächsten Anmeldung.");
+                            Console.WriteLine($"Alarm sound set ({store.Info.Size} bytes). Clients load it when they next register.");
                             return 0;
                         case "clear":
                             store.Clear();
-                            Console.WriteLine("Alarmton entfernt – Clients verwenden ihren eingebauten Ton.");
+                            Console.WriteLine("Alarm sound removed – clients use their built-in sound.");
                             return 0;
                         default:
                             var (hash, size, ext) = store.Info;
-                            Console.WriteLine(hash is null ? "kein Alarmton hinterlegt (Clients verwenden ihren eingebauten Ton)"
-                                                           : $"{store.FilePath}  ({size} Bytes, {ext}, SHA-256 {hash})");
+                            Console.WriteLine(hash is null ? "no alarm sound stored (clients use their built-in sound)"
+                                                           : $"{store.FilePath}  ({size} bytes, {ext}, SHA-256 {hash})");
                             return 0;
                     }
                 }
 
                 default:
-                    Console.Error.WriteLine($"Unbekannter Befehl '{args[0]}'.\n");
+                    Console.Error.WriteLine($"Unknown command '{args[0]}'.\n");
                     Console.WriteLine(Usage);
                     return 1;
             }
@@ -193,9 +193,9 @@ internal static class Cli
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or CryptographicException
                                        or ArgumentException or System.Text.Json.JsonException)
         {
-            Console.Error.WriteLine($"Fehler: {ex.Message}");
+            Console.Error.WriteLine($"Error: {ex.Message}");
             if (ex is UnauthorizedAccessException or CryptographicException)
-                Console.Error.WriteLine("(als Administrator ausführen – der Datenordner ist nur für Administratoren lesbar)");
+                Console.Error.WriteLine("(run as administrator – the data folder is readable by administrators only)");
             return 2;
         }
     }
@@ -203,7 +203,7 @@ internal static class Cli
     private static Db OpenDb(string dataDir)
     {
         var cfg = ServerConfig.Load(dataDir);
-        if (!File.Exists(cfg.DbFile)) throw new IOException($"Keine Datenbank in {dataDir} – zuerst 'init' oder 'service install'.");
+        if (!File.Exists(cfg.DbFile)) throw new IOException($"No database in {dataDir} – run 'init' or 'service install' first.");
         return new Db(cfg.DbFile);
     }
 
