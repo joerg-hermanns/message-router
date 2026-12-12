@@ -1,7 +1,7 @@
 {
   // Client settings – put this file next to MessageRouter.exe (e.g. on the share the EXE is started from).
   // Each user may override single values in %LOCALAPPDATA%\MessageRouter\client.json.
-  "server": "messagerouter.hego.intra",   // DNS name (A record or CNAME), IP address, optionally "name:port"
+  "server": "messagerouter.example.domain",   // DNS name (A record or CNAME), IP address, optionally "name:port"
   "port": 47800,
   "serverFingerprint": "",                // optional: fingerprint of the server key (MessageRouterServer fingerprint); empty = remember on first contact
   "fontSize": 10,

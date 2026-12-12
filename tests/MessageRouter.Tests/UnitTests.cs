@@ -87,7 +87,7 @@ public class PacketTests
 
     [Theory]
     [InlineData("messagerouter", "messagerouter", 47800)]
-    [InlineData("messagerouter.hego.intra:5000", "messagerouter.hego.intra", 5000)]
+    [InlineData("messagerouter.example.domain:5000", "messagerouter.example.domain", 5000)]
     [InlineData("10.0.0.5", "10.0.0.5", 47800)]
     [InlineData("[fd00::5]:4711", "fd00::5", 4711)]
     [InlineData("fd00::5", "fd00::5", 47800)]
@@ -133,11 +133,11 @@ public class ConfigFileTests
             File.WriteAllText(f, "{ // comment\n \"fontSize\": 12, \"serverFingerprint\": \"x\" }");
             JsonConfig.Update(f, new Dictionary<string, System.Text.Json.Nodes.JsonNode?>
             {
-                ["server"] = "messagerouter.hego.intra", ["port"] = 47801, ["serverFingerprint"] = null,
+                ["server"] = "messagerouter.example.domain", ["port"] = 47801, ["serverFingerprint"] = null,
             });
             var o = JsonConfig.Load(f)!;
             Assert.Equal(12, o.Int("fontSize", 0));
-            Assert.Equal("messagerouter.hego.intra", o.Str("server"));
+            Assert.Equal("messagerouter.example.domain", o.Str("server"));
             Assert.Equal(47801, o.Int("port", 0));
             Assert.False(o.ContainsKey("serverFingerprint"));
         }

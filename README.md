@@ -152,7 +152,7 @@ there as administrator.
     "port": 47843,             // web admin (HTTPS), 0 = off
     "listen": "::",
     "certificate": "",         // thumbprint of a certificate in LocalMachine\My – empty: self-signed
-    "names": [],               // extra DNS names for the self-signed certificate, e.g. ["messagerouter.hego.intra"]
+    "names": [],               // extra DNS names for the self-signed certificate, e.g. ["messagerouter.example.domain"]
     "admins": ["BUILTIN\\Administrators"]   // Windows accounts / groups that may use the web admin
   }
 }
@@ -217,9 +217,9 @@ name, its FQDN, `messagerouter`, `localhost` and the names in `web.names`) – b
 SHA-256 thumbprint shown on the overview page / in `server.log`. Better: a certificate from your PKI in
 `LocalMachine\My` (with private key, readable for the service account) and its thumbprint in `web.certificate`.
 
-**Kerberos with an alias name:** if admins open the web admin through a CNAME (e.g. `messagerouter.hego.intra`),
+**Kerberos with an alias name:** if admins open the web admin through a CNAME (e.g. `messagerouter.example.domain`),
 Kerberos needs an SPN for it, otherwise the browser falls back to NTLM:
-`setspn -S HTTP/messagerouter.hego.intra SERVERNAME` (as domain admin).
+`setspn -S HTTP/messagerouter.example.domain SERVERNAME` (as domain admin).
 
 Protection against other websites: changes need a request header that other sites cannot send (no CORS), plus a
 strict Content-Security-Policy; the pages load nothing from the internet.
@@ -227,9 +227,9 @@ strict Content-Security-Policy; the pages load nothing from the internet.
 ## DNS
 
 Clients and senders find the server by a DNS name – by default **`messagerouter`**, which Windows completes with the
-DNS suffix of the computer (e.g. `messagerouter.hego.intra`). Create an **A record** or a **CNAME** with that name
+DNS suffix of the computer (e.g. `messagerouter.example.domain`). Create an **A record** or a **CNAME** with that name
 pointing to the server, or configure another name (`"server": "…"` in the client settings). An IP address
-(`"server": "10.0.0.5"`) and another port (`"server": "messagerouter.hego.intra:5000"`) work as well.
+(`"server": "10.0.0.5"`) and another port (`"server": "messagerouter.example.domain:5000"`) work as well.
 
 ## Clients
 
@@ -242,7 +242,7 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 
   ```jsonc
   {
-    "server": "messagerouter.hego.intra",
+    "server": "messagerouter.example.domain",
     "port": 47800,
     "serverFingerprint": "",     // optional: pin the server key (MessageRouterServer fingerprint)
     "fontSize": 10,
@@ -290,9 +290,9 @@ use `start /wait` (cmd) or `Start-Process -Wait` (PowerShell); deployment tools 
 
 ```powershell
 # server for all users of the computer: writes MessageRouter.json next to the EXE (needs write access there)
-MessageRouter.exe --configure --server messagerouter.hego.intra --port 47800 --fingerprint "AB12 CD34 …"
+MessageRouter.exe --configure --server messagerouter.example.domain --port 47800 --fingerprint "AB12 CD34 …"
 # only for the logged-on user: %LOCALAPPDATA%\MessageRouter\client.json
-MessageRouter.exe --configure --scope user --server messagerouter.hego.intra --port 47800
+MessageRouter.exe --configure --scope user --server messagerouter.example.domain --port 47800
 # keep the message history for 30 days (0 = keep)
 MessageRouter.exe --configure --history-days 30
 # the user cannot end the client (no "Exit" in the tray menu)
@@ -306,7 +306,7 @@ MessageRouter.exe --autostart on --all-users
 MessageRouter.exe --autostart off  [--all-users]
 
 # both in one call, waiting for the result
-Start-Process "C:\Program Files\MessageRouter\MessageRouter.exe" -Wait -ArgumentList '--configure --server messagerouter.hego.intra --port 47800 --autostart on --all-users'
+Start-Process "C:\Program Files\MessageRouter\MessageRouter.exe" -Wait -ArgumentList '--configure --server messagerouter.example.domain --port 47800 --autostart on --all-users'
 ```
 
 `--fingerprint` is optional (without it the client trusts the server key on first contact and remembers it);
@@ -342,13 +342,13 @@ the version lying next to it and starts it:
 ```
 
 `server` empty (or missing) = look it up in DNS: a **TXT record** on the DNS domain of the computer (or of the user;
-parent domains are asked, too) with the text `MESSAGEROUTER=messagerouter.hego.intra` (optionally
+parent domains are asked, too) with the text `MESSAGEROUTER=messagerouter.example.domain` (optionally
 `MESSAGEROUTER=name:port`). So one JSON fits every location – create the record once per domain:
 
 ```powershell
 # on a DNS server (as DNS admin) – "@" = the zone itself
-Add-DnsServerResourceRecord -ZoneName hego.intra -Name "@" -Txt -DescriptiveText "MESSAGEROUTER=messagerouter.hego.intra"
-Resolve-DnsName hego.intra -Type TXT          # check from a client
+Add-DnsServerResourceRecord -ZoneName example.domain -Name "@" -Txt -DescriptiveText "MESSAGEROUTER=messagerouter.example.domain"
+Resolve-DnsName example.domain -Type TXT          # check from a client
 ```
 
 The value found is written into the user's configuration like a server from the JSON.
@@ -442,7 +442,7 @@ Settings can be put into `mrsend.json` next to `mrsend.exe` (`server`, `port`, `
 also from the command line (for software distribution; values not given are kept, `--fingerprint none` removes it):
 
 ```powershell
-mrsend configure --server messagerouter.hego.intra --port 47800 [--fingerprint "AB12 CD34 …"] [--name mailrouter-executor]
+mrsend configure --server messagerouter.example.domain --port 47800 [--fingerprint "AB12 CD34 …"] [--name mailrouter-executor]
 ```
 The sender key lives in `%LOCALAPPDATA%\MessageRouter\sender` of the account that runs it (DPAPI for that account).
 
@@ -468,7 +468,7 @@ mail text → message (multi-line, unchanged), or a text of your own from the ru
 field of the rule's executor action.
 
 1. Copy `mrsend.exe` to `C:\Program Files\MessageRouter` on the executor machine and set the server (as administrator):
-   `mrsend configure --server messagerouter.hego.intra --port 47800 --name mailrouter-executor`.
+   `mrsend configure --server messagerouter.example.domain --port 47800 --name mailrouter-executor`.
 2. Copy `send-popup.ps1` to the executor's `scripts` folder (`C:\ProgramData\MailRouterExecutor\scripts`).
 3. In the executor's `config.yaml`:
 
