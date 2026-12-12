@@ -370,6 +370,90 @@ pages.access = async () => {
   draw();
 };
 
+// ------------------------------------------------------------------------------------------------ admins
+const typeLabel = { user: 'user', group: 'group', computer: 'computer', other: 'account', unknown: 'unknown' };
+
+pages.admins = async () => {
+  const data = await api('GET', '/admins');
+  let entries = data.entries.slice();
+  let dirty = false;
+  leaveGuard = () => dirty;
+  const state = h('span', { class: 'dirty' });
+  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const body = h('tbody');
+  const draw = () => {
+    body.replaceChildren(...(entries.length ? entries.map((e, i) => h('tr', {},
+      h('td', {}, h('b', {}, e.value)),
+      h('td', {}, e.sid ? [st(e.type === 'unknown' ? 'off' : 'received', typeLabel[e.type] || e.type), ' ', e.account || ''] : st('off', 'not found')),
+      h('td', { class: 'mono small' }, e.sid || ''),
+      h('td', {}, e.you ? st('approved', 'includes you') : ''),
+      h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
+      : [h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'no entries'))]));
+    save.disabled = !entries.some(e => e.you);
+    lockHint.hidden = entries.some(e => e.you);
+  };
+
+  const add = async (name) => {
+    name = (name || '').trim();
+    if (!name) return;
+    if (entries.some(e => e.value.toLowerCase() === name.toLowerCase())) { toast('already in the list', true); return; }
+    const info = await api('GET', '/admins/check?name=' + encodeURIComponent(name));
+    entries.push(info);
+    input.value = '';
+    result.replaceChildren();
+    setDirty(); draw();
+  };
+
+  // account search in Active Directory while typing
+  const list = h('datalist', { id: 'ad-accounts' });
+  const input = h('input', { type: 'text', list: 'ad-accounts', size: 40, autocomplete: 'off', placeholder: 'DOMAIN\\group, DOMAIN\\user or SID – type to search AD' });
+  const result = h('div', { class: 'small muted' });
+  let timer, lastQ = '';
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2 || q === lastQ) return;
+    timer = setTimeout(async () => {
+      lastQ = q;
+      try {
+        const r = await api('GET', '/admins/search?q=' + encodeURIComponent(q));
+        list.replaceChildren(...r.results.map(x => h('option', { value: x.name }, `${x.display || ''} (${typeLabel[x.type] || x.type})`)));
+        result.textContent = r.error || (r.results.length ? `${r.results.length} match(es) in Active Directory` : 'no match in Active Directory');
+      } catch (e) { result.textContent = e.message; }
+    }, 350);
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); guarded(() => add(input.value)); } });
+
+  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/admins', { entries: entries.map(x => x.value) });
+    dirty = false; toast('Admins saved – they apply immediately'); route();
+  }, e.target) }, 'Save');
+  const lockHint = h('div', { class: 'notice warn' }, 'No entry includes your own account – saving would lock you out. Add your account or one of your groups.');
+
+  render(h('h1', {}, 'Admins'),
+    h('p', { class: 'muted' }, 'Windows accounts and groups that may use the web admin (server.json → web.admins). ',
+      'A user may use it when the account itself or one of its groups (also nested) is in the list. ',
+      'Tip: one AD group (e.g. HEGO\\MessageRouter-Admins) here, and manage its members in Active Directory. ',
+      'Changes apply immediately; new group memberships count after the user logs on to Windows again.'),
+    list,
+    table(['Entry', 'Resolves to', 'SID', '', ''], body),
+    lockHint,
+    h('div', { class: 'toolbar', style: null },
+      input,
+      h('button', { onclick: e => guarded(() => add(input.value), e.target) }, 'Add'),
+      h('button', { onclick: () => guarded(() => add('BUILTIN\\Administrators')) }, '+ local Administrators'),
+      save, state),
+    result,
+    h('h2', {}, 'Your account'),
+    h('div', { class: 'panel' },
+      h('div', {}, h('b', {}, data.me.user), ' ', h('span', { class: 'mono small muted' }, data.me.sid || ''),
+        ' ', h('button', { class: 'mini', onclick: () => guarded(() => add(data.me.user)) }, '+ add')),
+      h('div', { class: 'small muted', style: null }, 'Your groups – add one of them to allow everybody in it:'),
+      h('div', { class: 'chips' }, data.me.groups.map(g => h('span', { class: 'chip group' }, g.account || g.value,
+        h('button', { title: 'add to the admins', onclick: () => guarded(() => add(g.account || g.value)) }, '+'))))));
+  draw();
+};
+
 // ------------------------------------------------------------------------------------------------ settings
 pages.settings = async () => {
   const cfg = await api('GET', '/config');

@@ -19,6 +19,8 @@
     <!-- newer native SQLite than the one Microsoft.Data.Sqlite brings (security fixes) -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+    <!-- web admin: account search in Active Directory -->
+    <PackageReference Include="System.DirectoryServices" Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MessageRouter.Shared\MessageRouter.Shared.csproj" />

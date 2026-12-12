@@ -8,7 +8,8 @@ namespace MessageRouter.Server;
 /// <summary>Administrative commands. They work on the data folder directly; the running service sees the changes at once.</summary>
 internal static class Admin
 {
-    public static void Init(string dataDir, int? port)
+    /// <param name="manageFirewall">false: write "firewall": false into server.json (install --no-firewall)</param>
+    public static void Init(string dataDir, int? port, bool? manageFirewall = null)
     {
         Directory.CreateDirectory(dataDir);
         SecureDataDir(dataDir);
@@ -30,6 +31,8 @@ internal static class Admin
             File.WriteAllText(groups, ServerConfig.DefaultGroupsJson);
             Console.WriteLine($"created: {groups}");
         }
+        if (manageFirewall is bool mf)
+            File.WriteAllText(cfgPath, ServerConfig.SetTopLevel(File.ReadAllText(cfgPath), "firewall", mf ? "true" : "false"));
         var access = Path.Combine(dataDir, "access.txt");
         if (!File.Exists(access))
         {
@@ -41,6 +44,8 @@ internal static class Admin
         if (created) Console.WriteLine($"Server key created: {cfg.KeyFile}");
         using (new Db(cfg.DbFile)) { }
         Directory.CreateDirectory(cfg.SoundDir);
+        if (ServiceControl.IsAdmin()) Firewall.Sync(cfg, Environment.ProcessPath!, Console.WriteLine);
+        else if (cfg.ManageFirewall) Console.WriteLine("Note: not started as administrator – firewall rules not created (service install does it).");
         Console.WriteLine();
         Console.WriteLine($"Data folder : {dataDir}");
         Console.WriteLine($"UDP-Port    : {cfg.Port}");

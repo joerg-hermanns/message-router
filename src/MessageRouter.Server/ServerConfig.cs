@@ -24,6 +24,8 @@ public sealed class ServerConfig
     public string? WebCertificate { get; init; }
     public List<string> WebAdmins { get; init; } = [DefaultWebAdmin];
     public List<string> WebNames { get; init; } = [];
+    /// <summary>Keep the Windows firewall rules for the ports in sync (needs administrator rights).</summary>
+    public bool ManageFirewall { get; init; } = true;
 
     public const int DefaultWebPort = 47843;
     public const string DefaultWebAdmin = @"BUILTIN\Administrators";
@@ -79,6 +81,7 @@ public sealed class ServerConfig
             WebCertificate = web.Str("certificate") is { Length: > 0 } wc ? wc.Replace(" ", "").ToUpperInvariant() : null,
             WebAdmins = webAdmins,
             WebNames = web.StrList("names"),
+            ManageFirewall = o.Bool("firewall", true),
         };
         if (cfg.WebPort is < 0 or > 65535) throw new InvalidDataException("server.json: web.port must be between 0 (off) and 65535");
 
@@ -92,8 +95,35 @@ public sealed class ServerConfig
         DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
         OfflineQueueHours = OfflineQueueHours, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
         LogLevel = LogLevel, LogMaxSizeMb = LogMaxSizeMb, LogKeep = LogKeep,
-        WebPort = WebPort, WebListen = WebListen, WebCertificate = WebCertificate, WebAdmins = WebAdmins, WebNames = WebNames,
+        WebPort = WebPort, WebListen = WebListen, WebCertificate = WebCertificate, WebAdmins = WebAdmins, WebNames = WebNames, ManageFirewall = ManageFirewall,
     };
+
+    // ------------------------------------------------------------------ changing single values in the text (keeps comments)
+    /// <summary>Sets a top-level value ("firewall": false) in the text of server.json, keeping comments.</summary>
+    public static string SetTopLevel(string text, string key, string rawJson)
+    {
+        var rx = new System.Text.RegularExpressions.Regex($"(\"{key}\"\\s*:\\s*)(true|false|-?\\d+|\"[^\"]*\")");
+        if (rx.IsMatch(text)) return rx.Replace(text, m => m.Groups[1].Value + rawJson, 1);
+        int brace = text.IndexOf('{');
+        if (brace < 0) throw new InvalidDataException("server.json: no JSON object");
+        return text.Insert(brace + 1, $"\n  \"{key}\": {rawJson},");
+    }
+
+    /// <summary>Replaces web.admins in the text of server.json, keeping comments.</summary>
+    public static string SetWebAdmins(string text, IEnumerable<string> admins)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(admins.ToList(),
+            new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        json = json.Replace("\",\"", "\", \"");
+        var rx = new System.Text.RegularExpressions.Regex("(\"admins\"\\s*:\\s*)\\[[^\\]]*\\]");
+        if (rx.IsMatch(text)) return rx.Replace(text, m => m.Groups[1].Value + json, 1);
+        var web = new System.Text.RegularExpressions.Regex("\"web\"\\s*:\\s*\\{");
+        var mw = web.Match(text);
+        if (mw.Success) return text.Insert(mw.Index + mw.Length, $"\n    \"admins\": {json},");
+        int brace = text.IndexOf('{');
+        if (brace < 0) throw new InvalidDataException("server.json: no JSON object");
+        return text.Insert(brace + 1, $"\n  \"web\": {{ \"admins\": {json} }},");
+    }
 
     public const string DefaultConfigJson = """
         {
@@ -107,6 +137,7 @@ public sealed class ServerConfig
           "maxTextLength": 8000,          // longest message text in characters
           "autoApprove": [],              // UPN patterns of clients approved without admin, e.g. ["*@hego.de"] – empty: every client needs "approve"
           "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 },
+          "firewall": true,               // keep the Windows firewall rules for the ports in sync (false: rules managed elsewhere, e.g. GPO)
           "web": {                        // web admin (HTTPS) – who may connect from where: access.txt in the data folder
             "port": 47843,                // TCP port, 0 = web admin off
             "listen": "::",

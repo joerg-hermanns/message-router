@@ -49,8 +49,9 @@ The user interface is in English.
 - A fixed IP address and a **DNS record** the clients can resolve: A record or CNAME `messagerouter` in the clients'
   DNS suffix (or the name configured on the clients), see [DNS](#dns).
 - **Network:** clients and senders must reach the server on **UDP 47800**; the server answers over the same UDP flow
-  (stateful firewalls pass it). Admin PCs must reach **TCP 47843** (web admin). `install-server.ps1` opens both
-  ports in the Windows firewall of the server; firewalls between networks have to allow them, too. Their UDP
+  (stateful firewalls pass it). Admin PCs must reach **TCP 47843** (web admin). The server opens both
+  ports in its Windows firewall itself (at `init`, `service install` and every start – also after a port change in the
+  web admin; `"firewall": false` in `server.json` turns that off, e.g. when GPOs manage the rules); firewalls between networks have to allow them, too. Their UDP
   session timeout must be longer than the client heartbeat (25 s; lower `heartbeatSeconds` if needed).
 - **Clocks** of server, clients and senders within 10 minutes of each other (normal with domain time sync).
 - **Web admin:** a current browser (Edge, Chrome, Firefox). Logon is Windows authentication (Kerberos / NTLM), so
@@ -129,6 +130,7 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
 | `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
 | `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
+| `C:\ProgramData\MessageRouter\firewall.txt` | names of the firewall rules the server created (to remove them after a port change) |
 | `C:\ProgramData\MessageRouter\server.log` | log (rotating) |
 
 `server.json` (changes need a restart: web admin *Settings → Save and restart*, or `service restart`):
@@ -144,6 +146,7 @@ there as administrator.
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
   "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 },
+  "firewall": true,               // keep the Windows firewall rules for the ports in sync (needs admin rights; false = GPO etc.)
   "web": {
     "port": 47843,             // web admin (HTTPS), 0 = off
     "listen": "::",
@@ -173,6 +176,7 @@ end of `install-server.ps1` and in `server.log`).
 | Send message | to UPNs and @groups, title, multi-line text, severity, display time – the sender appears as `web:DOMAIN\user` |
 | Groups | create, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
 | Access list | the computers that may use the web admin (see below) |
+| Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
 | Settings | edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
 | Log | the end of `server.log`, optionally refreshing |
 
@@ -197,11 +201,13 @@ end of `install-server.ps1` and in `server.log`).
 2. **Windows logon** (Kerberos / NTLM – no separate passwords). Browsers log on automatically when the server is in
    the *Local intranet* zone, otherwise they ask for the Windows account.
 3. **Membership** in an account or group of `web.admins` in `server.json` (default: the local *Administrators* group
-   of the server – `BUILTIN\\Administrators` works on every Windows language, also where the group is called
-   *VORDEFINIERT\\Administratoren*). Entries are accounts, groups (`DOMAIN\\name`) or SIDs, for example an AD group:
-   `"admins": ["BUILTIN\\Administrators", "HEGO\\MessageRouter-Admins"]`. Group memberships count from the next logon
-   of the admin (Windows puts them into the logon ticket). After a change of `web.admins` in the file: restart the
-   service. `server.log` shows at start which account / group each entry stands for.
+   of the server – `BUILTIN\Administrators` works on every Windows language, also where the group is called
+   *VORDEFINIERT\Administratoren*). Maintain the list on the page **Admins** (changes apply at once) or in
+   `server.json` (then restart the service). Entries are accounts, groups (`DOMAIN\name`, also nested) or SIDs, for
+   example `"admins": ["BUILTIN\\Administrators", "HEGO\\MessageRouter-Admins"]`. Recommended: one AD group here,
+   members managed in Active Directory. Group memberships count from the next Windows logon of the admin (Windows puts
+   them into the logon ticket). A list that would lock out the admin saving it is refused. `server.log` shows at start
+   which account / group each entry stands for.
 
 Every change made in the web admin is written to `server.log` with the Windows account and the address.
 
@@ -467,7 +473,7 @@ MessageRouterServer init [--port N]
 MessageRouterServer run                                   # in the foreground (tests; stop the service first)
 MessageRouterServer service install|remove|start|stop|restart|status
 MessageRouterServer fingerprint
-MessageRouterServer set-port N                            # then: service install (firewall rule) and adjust the clients
+MessageRouterServer set-port N                            # then: restart the service (opens the new port) and adjust the clients
 MessageRouterServer clients [pending|approved|rejected]
 MessageRouterServer approve|reject <ID|UPN|--all-pending>
 MessageRouterServer delete <ID>

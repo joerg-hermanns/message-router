@@ -40,6 +40,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     private static readonly byte[] CertEntropy = "MessageRouter web certificate v1"u8.ToArray();
 
     public string? CertificateThumbprint { get; private set; }
+    /// <summary>web.admins – changed by the Admins page without a restart.</summary>
+    private volatile IReadOnlyList<string> _admins;
 
     public WebAdmin(ServerHost host)
     {
@@ -48,6 +50,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         _log = host.Log;
         if (!File.Exists(_cfg.AccessFile)) File.WriteAllText(_cfg.AccessFile, AccessList.DefaultText);
         _access = new AccessList(_cfg.AccessFile, _log);
+        _admins = _cfg.WebAdmins;
     }
 
     public async Task StartAsync()
@@ -145,7 +148,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             await ctx.ChallengeAsync(NegotiateDefaults.AuthenticationScheme);
             return;
         }
-        if (!IsAdmin(ctx, _cfg.WebAdmins))
+        if (!IsAdmin(ctx, _admins))
         {
             var who = ctx.User.Identity.Name;
             _log.Warn($"Web admin: {who} from {Remote(ctx)} refused – not a member of web.admins: {DescribeAdmins()}");
@@ -208,7 +211,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     };
 
     /// <summary>For the log: "BUILTIN\Administrators = S-1-5-32-544 (VORDEFINIERT\Administratoren)".</summary>
-    private string DescribeAdmins() => string.Join(", ", _cfg.WebAdmins.Select(a =>
+    private string DescribeAdmins() => string.Join(", ", _admins.Select(a =>
     {
         var sid = ResolveAdminEntry(a);
         if (sid is null) return $"{a} (UNKNOWN)";
@@ -445,6 +448,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             if (!IsAdmin(ctx, test.WebAdmins)) return Bad($"web.admins would lock you ({User(ctx)}) out.");
             Backup(_cfg.ConfigFile);
             WriteAtomic(_cfg.ConfigFile, text);
+            SetAdmins(test.WebAdmins);   // applies at once, the rest after the restart
             Audit(ctx, "saved server.json" + (req.Apply ? " and restarted the server" : ""));
             if (req.Apply) RestartSoon();
             return Ok(new { ok = true, restarting = req.Apply, webPort = test.WebPort });
@@ -454,6 +458,61 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         {
             Audit(ctx, "restarted the server");
             RestartSoon();
+            return Ok(new { ok = true });
+        });
+
+        // -------------------------------------------------------------------------- web admins
+        api.MapGet("/admins", (HttpContext ctx) =>
+        {
+            var wi = (WindowsIdentity)ctx.User.Identity!;
+            return Ok(new
+            {
+                entries = _admins.Select(a => Account(a, wi)),
+                me = new
+                {
+                    user = wi.Name, sid = wi.User?.Value,
+                    groups = (wi.Groups ?? []).OfType<SecurityIdentifier>().Select(g => Account(g.Value, wi))
+                        .Where(g => g.Type is "group").OrderBy(g => g.Account, StringComparer.OrdinalIgnoreCase).ToList(),
+                },
+            });
+        });
+
+        api.MapGet("/admins/check", (HttpContext ctx, string? name) =>
+        {
+            var a = Account((name ?? "").Trim(), (WindowsIdentity)ctx.User.Identity!);
+            return a.Sid is null ? Bad($"'{name}' is not a known account or group.", 404) : Ok(a);
+        });
+
+        api.MapGet("/admins/search", (string? q) =>
+        {
+            q = (q ?? "").Trim();
+            if (q.Length < 2) return Ok(new { results = Array.Empty<object>(), error = (string?)null });
+            try { return Ok(new { results = SearchDirectory(q), error = (string?)null }); }
+            catch (Exception ex) { return Ok(new { results = Array.Empty<object>(), error = $"Active Directory search not available: {ex.Message}" }); }
+        });
+
+        api.MapPut("/admins", (HttpContext ctx, AdminsRequest req) =>
+        {
+            var list = (req.Entries ?? []).Select(e => e.Trim()).Where(e => e.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (list.Count == 0) return Bad("At least one account or group is needed.");
+            var unknown = list.Where(e => ResolveAdminEntry(e) is null).ToList();
+            if (unknown.Count > 0) return Bad($"Not a known account or group: {string.Join(", ", unknown)}");
+            if (!IsAdmin(ctx, list)) return Bad($"This list would lock you ({User(ctx)}) out – keep an entry that includes you.", 409);
+            var text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson;
+            var updated = ServerConfig.SetWebAdmins(text, list);
+            var tmpDir = Path.Combine(Path.GetTempPath(), "mr-cfg-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(tmpDir);
+                File.WriteAllText(Path.Combine(tmpDir, "server.json"), updated);
+                if (!ServerConfig.Load(tmpDir).WebAdmins.SequenceEqual(list)) return Bad("server.json could not be updated – edit web.admins under Settings.");
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException) { return Bad($"server.json: {ex.Message}"); }
+            finally { try { Directory.Delete(tmpDir, true); } catch { } }
+            Backup(_cfg.ConfigFile);
+            WriteAtomic(_cfg.ConfigFile, updated);
+            SetAdmins(list);
+            Audit(ctx, $"saved web.admins: {string.Join(", ", list)}");
             return Ok(new { ok = true });
         });
 
@@ -521,6 +580,74 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
         // -------------------------------------------------------------------------- log
         api.MapGet("/log", (int? lines) => Ok(new { lines = Tail(_cfg.LogFile, Math.Clamp(lines ?? 300, 10, 5000)) }));
+    }
+
+    private void SetAdmins(IReadOnlyList<string> admins)
+    {
+        _admins = admins;
+        _sidCache.Clear();
+        _log.Info($"Web admin: admins are now {DescribeAdmins()}");
+    }
+
+    public sealed record AccountInfo(string Value, string? Sid, string? Account, string Type, bool You);
+
+    /// <summary>An entry of web.admins (name or SID): its SID, account name on this server, type, and whether it includes the caller.</summary>
+    private static AccountInfo Account(string value, WindowsIdentity wi)
+    {
+        var sid = ResolveAdminEntry(value);
+        if (sid is null) return new AccountInfo(value, null, null, "unknown", false);
+        var (account, type) = LookupSid(sid);
+        bool you = sid == wi.User || new WindowsPrincipal(wi).IsInRole(sid);
+        return new AccountInfo(value, sid.Value, account, type, you);
+    }
+
+    private static (string? Account, string Type) LookupSid(SecurityIdentifier sid)
+    {
+        var bytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes, 0);
+        var name = new StringBuilder(256);
+        var domain = new StringBuilder(256);
+        int cn = name.Capacity, cd = domain.Capacity;
+        if (!LookupAccountSid(null, bytes, name, ref cn, domain, ref cd, out int use)) return (null, "unknown");
+        var account = domain.Length > 0 ? $"{domain}\\{name}" : name.ToString();
+        var type = use switch { 1 => "user", 2 or 4 or 5 => "group", 9 => "computer", _ => "other" };
+        return (account, type);
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupAccountSid(string? system, byte[] sid, StringBuilder name, ref int cchName, StringBuilder domain, ref int cchDomain, out int use);
+
+    /// <summary>Users and groups in the server's AD domain whose logon name, name or display name starts with <paramref name="q"/>.</summary>
+    private static List<object> SearchDirectory(string q)
+    {
+        static string Esc(string s) => new(s.SelectMany(c => c switch
+        {
+            '\\' => "\\5c", '*' => "\\2a", '(' => "\\28", ')' => "\\29", '\0' => "\\00", _ => c.ToString(),
+        }).ToArray());
+        var e = Esc(q.Contains('\\') ? q[(q.LastIndexOf('\\') + 1)..] : q);
+        if (e.Length == 0) return [];
+        using var rootDse = new System.DirectoryServices.DirectoryEntry("LDAP://RootDSE");
+        var nc = rootDse.Properties["defaultNamingContext"].Value as string ?? throw new InvalidOperationException("no domain");
+        using var root = new System.DirectoryServices.DirectoryEntry("LDAP://" + nc);
+        using var ds = new System.DirectoryServices.DirectorySearcher(root)
+        {
+            Filter = $"(&(|(objectCategory=person)(objectCategory=group))(|(sAMAccountName={e}*)(cn={e}*)(displayName={e}*)))",
+            SizeLimit = 25,
+            ClientTimeout = TimeSpan.FromSeconds(8),
+        };
+        ds.PropertiesToLoad.AddRange(["objectSid", "displayName", "objectClass"]);
+        var list = new List<object>();
+        using var results = ds.FindAll();
+        foreach (System.DirectoryServices.SearchResult r in results)
+        {
+            if (r.Properties["objectSid"] is not { Count: > 0 } sp || sp[0] is not byte[] sb) continue;
+            var sid = new SecurityIdentifier(sb, 0);
+            var (account, type) = LookupSid(sid);
+            if (account is null) continue;
+            var display = r.Properties["displayName"] is { Count: > 0 } dp ? dp[0]?.ToString() : null;
+            list.Add(new { name = account, display, type });
+        }
+        return list;
     }
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
@@ -642,6 +769,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public string? Text { get; set; }
         public bool Apply { get; set; }
     }
+
+    public sealed class AdminsRequest { public List<string>? Entries { get; set; } }
 
     public sealed class AccessEntryDto
     {

@@ -33,6 +33,11 @@ internal sealed class ServerHost : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _restart.Token);
+        if (ServiceControl.IsAdmin())
+        {
+            try { Firewall.Sync(Config, Environment.ProcessPath!, m => Log.Info(m)); }
+            catch (Exception ex) { Log.Warn($"Firewall rules not checked: {ex.Message}"); }
+        }
         if (Config.WebPort > 0)
         {
             try

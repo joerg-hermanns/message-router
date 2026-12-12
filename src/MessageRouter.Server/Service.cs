@@ -49,7 +49,6 @@ internal static class ServiceControl
 {
     private const string Name = RouterService.Name;
 
-    private static string FirewallRule(int port) => $"Message Router (UDP {port})";
 
     public static bool IsAdmin()
     {
@@ -72,7 +71,9 @@ internal static class ServiceControl
                 if (!exe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase))
                     Console.WriteLine($"Note: {exe} is not under 'Program Files'. The service runs this file with its rights – " +
                                       "put it in a folder that only administrators can change.");
-                Admin.Init(dataDir, null);
+                // rules of earlier installations (other ports, other program folder) – Init creates the current ones
+                Firewall.RemoveAll(dataDir, exe);
+                Admin.Init(dataDir, null, manageFirewall: firewall ? null : false);
                 var cfg = ServerConfig.Load(dataDir);
                 var bin = $"\"{exe}\" service-run --data \"{dataDir}\"";
                 StopAndWait();
@@ -84,14 +85,6 @@ internal static class ServiceControl
                 Sc("description", Name, "Central service for short popup messages (Message Router).");
                 Sc("failure", Name, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/60000");
                 if (user != null) GrantDataDir(dataDir, user);
-                // rules of earlier installations (other port) belong to the same program – remove them first
-                Netsh("advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
-                if (firewall)
-                    Netsh("advfirewall", "firewall", "add", "rule", $"name={FirewallRule(cfg.Port)}", "dir=in", "action=allow",
-                          "protocol=UDP", $"localport={cfg.Port}", $"program={exe}", "enable=yes");
-                if (firewall && cfg.WebPort > 0)   // who may use the web admin: access.txt
-                    Netsh("advfirewall", "firewall", "add", "rule", $"name=Message Router web admin (TCP {cfg.WebPort})", "dir=in", "action=allow",
-                          "protocol=TCP", $"localport={cfg.WebPort}", $"program={exe}", "enable=yes");
                 if (!start)
                 {
                     Console.WriteLine($"Service '{Name}' installed (UDP {cfg.Port}), not started.");
@@ -106,7 +99,7 @@ internal static class ServiceControl
                 if (!Exists()) { Console.WriteLine("Service is not installed."); return 0; }
                 StopAndWait();
                 Sc("delete", Name);
-                Netsh("advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
+                Firewall.RemoveAll(dataDir, exe);
                 Console.WriteLine("Service removed. The data folder is kept: " + dataDir);
                 return 0;
             }
@@ -177,7 +170,6 @@ internal static class ServiceControl
     private static bool Exists() => ServiceController.GetServices().Any(s => s.ServiceName.Equals(Name, StringComparison.OrdinalIgnoreCase));
 
     private static int Sc(params string[] args) => RunProcess("sc.exe", args);
-    private static int Netsh(params string[] args) => RunProcess("netsh.exe", args);
 
     private static int RunProcess(string file, string[] args)
     {

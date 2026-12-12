@@ -227,3 +227,28 @@ public class WebAdminTests
     [Fact]
     public void UnknownEntryIsNull() => Assert.Null(WebAdmin.ResolveAdminEntry("NOSUCHDOMAIN\\nosuchgroup-4711"));
 }
+
+public class ConfigTextTests
+{
+    [Fact]
+    public void SetWebAdminsKeepsComments()
+    {
+        var text = ServerConfig.DefaultConfigJson;
+        var updated = ServerConfig.SetWebAdmins(text, ["BUILTIN\\Administrators", "HEGO\\MessageRouter-Admins"]);
+        Assert.Contains("// web admin (HTTPS)", updated);
+        Assert.Contains("\"admins\": [\"BUILTIN\\\\Administrators\", \"HEGO\\\\MessageRouter-Admins\"]", updated);
+        var dir = Path.Combine(Path.GetTempPath(), $"mr-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "server.json"), updated);
+            Assert.Equal(["BUILTIN\\Administrators", "HEGO\\MessageRouter-Admins"], ServerConfig.Load(dir).WebAdmins);
+            File.WriteAllText(Path.Combine(dir, "server.json"), ServerConfig.SetWebAdmins("{ \"port\": 47800 }", ["S-1-5-32-544"]));
+            Assert.Equal(["S-1-5-32-544"], ServerConfig.Load(dir).WebAdmins);
+            File.WriteAllText(Path.Combine(dir, "server.json"), ServerConfig.SetTopLevel(updated, "firewall", "false"));
+            Assert.False(ServerConfig.Load(dir).ManageFirewall);
+            Assert.Contains("// web admin (HTTPS)", File.ReadAllText(Path.Combine(dir, "server.json")));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}
