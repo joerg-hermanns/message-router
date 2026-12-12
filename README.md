@@ -197,7 +197,11 @@ end of `install-server.ps1` and in `server.log`).
 2. **Windows logon** (Kerberos / NTLM – no separate passwords). Browsers log on automatically when the server is in
    the *Local intranet* zone, otherwise they ask for the Windows account.
 3. **Membership** in an account or group of `web.admins` in `server.json` (default: the local *Administrators* group
-   of the server). Example for an AD group: `"admins": ["HEGO\\MessageRouter-Admins"]`.
+   of the server – `BUILTIN\\Administrators` works on every Windows language, also where the group is called
+   *VORDEFINIERT\\Administratoren*). Entries are accounts, groups (`DOMAIN\\name`) or SIDs, for example an AD group:
+   `"admins": ["BUILTIN\\Administrators", "HEGO\\MessageRouter-Admins"]`. Group memberships count from the next logon
+   of the admin (Windows puts them into the logon ticket). After a change of `web.admins` in the file: restart the
+   service. `server.log` shows at start which account / group each entry stands for.
 
 Every change made in the web admin is written to `server.log` with the Windows account and the address.
 

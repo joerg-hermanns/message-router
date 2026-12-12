@@ -112,7 +112,7 @@ public sealed class ServerConfig
             "listen": "::",
             "certificate": "",            // thumbprint of a certificate in LocalMachine\\My; empty = self-signed (created automatically)
             "names": [],                  // extra DNS names for the self-signed certificate, e.g. ["messagerouter.hego.intra"]
-            "admins": ["BUILTIN\\Administrators"]   // Windows accounts / groups allowed to use the web admin
+            "admins": ["BUILTIN\\Administrators"]   // Windows accounts / groups (or SIDs) allowed to use the web admin; BUILTIN\\Administrators works on every Windows language
           }
         }
         """;

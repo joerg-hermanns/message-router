@@ -213,3 +213,17 @@ public class AccessListTests
         Assert.Empty(problems);
     }
 }
+
+public class WebAdminTests
+{
+    [Theory]
+    [InlineData("BUILTIN\\Administrators")]
+    [InlineData("Administrators")]
+    [InlineData("VORDEFINIERT\\Administratoren")]
+    [InlineData("S-1-5-32-544")]
+    public void BuiltinAdministratorsOnEveryLanguage(string name) =>
+        Assert.Equal("S-1-5-32-544", WebAdmin.ResolveAdminEntry(name)?.Value);
+
+    [Fact]
+    public void UnknownEntryIsNull() => Assert.Null(WebAdmin.ResolveAdminEntry("NOSUCHDOMAIN\\nosuchgroup-4711"));
+}

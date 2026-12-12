@@ -79,7 +79,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         await app.StartAsync().ConfigureAwait(false);
         _app = app;
         _log.Info($"Web admin on https://{Identity.Machine}:{_cfg.WebPort}/ – certificate SHA-256 {CertificateThumbprint}, " +
-                  $"access list {(_access.Active ? "on" : "OFF")}, admins: {string.Join(", ", _cfg.WebAdmins)}");
+                  $"access list {(_access.Active ? "on" : "OFF")}, admins: {DescribeAdmins()}");
     }
 
     public async ValueTask DisposeAsync()
@@ -148,10 +148,12 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         if (!IsAdmin(ctx, _cfg.WebAdmins))
         {
             var who = ctx.User.Identity.Name;
-            _log.Warn($"Web admin: {who} from {Remote(ctx)} refused (not in web.admins)");
+            _log.Warn($"Web admin: {who} from {Remote(ctx)} refused – not a member of web.admins: {DescribeAdmins()}");
             ctx.Response.StatusCode = 403;
             ctx.Response.ContentType = "text/plain; charset=utf-8";
-            await ctx.Response.WriteAsync($"Access denied: {who} is not allowed to use the web admin (server.json → web.admins).");
+            await ctx.Response.WriteAsync($"Access denied: {who} is not allowed to use the web admin.\n\n" +
+                "Allowed are the accounts and groups in server.json → web.admins (default: the local Administrators group of the server). " +
+                "Add the account or one of its groups there, e.g. \"HEGO\\\\MessageRouter-Admins\", and restart the service. Details: server.log.");
             return;
         }
         await next();
@@ -165,22 +167,55 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         {
             var sid = _sidCache.GetOrAdd(a.Trim(), name =>
             {
-                try
-                {
-                    return name.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase) ? new SecurityIdentifier(name)
-                         : (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier));
-                }
-                catch (Exception ex) when (ex is IdentityNotMappedException or SystemException)
-                {
-                    _log.Warn($"Web admin: web.admins entry '{name}' is not a known account or group");
-                    return null;
-                }
+                var r = ResolveAdminEntry(name);
+                if (r is null) _log.Warn($"Web admin: web.admins entry '{name}' is not a known account or group");
+                return r;
             });
             if (sid is null) continue;
             if (sid == wi.User || wp.IsInRole(sid)) return true;
         }
         return false;
     }
+
+    /// <summary>
+    /// Account or group name (or SID) of web.admins → SID. Built-in groups have language-dependent names
+    /// ("BUILTIN\Administrators" is "VORDEFINIERT\Administratoren" on German Windows) – their usual names are
+    /// mapped to the fixed SID, so the default works on every language.
+    /// </summary>
+    internal static SecurityIdentifier? ResolveAdminEntry(string name)
+    {
+        name = name.Trim();
+        if (name.Length == 0) return null;
+        try
+        {
+            if (name.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase)) return new SecurityIdentifier(name);
+            if (WellKnown.TryGetValue(name, out var known)) return new SecurityIdentifier(known, null);
+            return (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier));
+        }
+        catch (Exception ex) when (ex is IdentityNotMappedException or ArgumentException or SystemException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly Dictionary<string, WellKnownSidType> WellKnown = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["BUILTIN\\Administrators"] = WellKnownSidType.BuiltinAdministratorsSid,
+        ["Administrators"] = WellKnownSidType.BuiltinAdministratorsSid,
+        ["VORDEFINIERT\\Administratoren"] = WellKnownSidType.BuiltinAdministratorsSid,
+        ["BUILTIN\\Administratoren"] = WellKnownSidType.BuiltinAdministratorsSid,
+        ["Administratoren"] = WellKnownSidType.BuiltinAdministratorsSid,
+    };
+
+    /// <summary>For the log: "BUILTIN\Administrators = S-1-5-32-544 (VORDEFINIERT\Administratoren)".</summary>
+    private string DescribeAdmins() => string.Join(", ", _cfg.WebAdmins.Select(a =>
+    {
+        var sid = ResolveAdminEntry(a);
+        if (sid is null) return $"{a} (UNKNOWN)";
+        string local;
+        try { local = sid.Translate(typeof(NTAccount)).Value; } catch (IdentityNotMappedException) { local = "?"; }
+        return string.Equals(local, a, StringComparison.OrdinalIgnoreCase) ? $"{a} ({sid.Value})" : $"{a} = {local} ({sid.Value})";
+    }));
 
     private static string User(HttpContext ctx) => ctx.User.Identity?.Name ?? "?";
 
