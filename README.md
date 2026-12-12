@@ -330,11 +330,11 @@ the version lying next to it and starts it:
 
 ```json
 {
-  "server": "messagerouter.hego.intra",
+  "server": "",
   "port": 47800,
   "fingerprint": "",
-  "historyDays": null,
-  "allowExit": true,
+  "historyDays": 90,
+  "allowExit": false,
   "installDir": "%LOCALAPPDATA%\\Programs\\MessageRouter",
   "autostart": true,
   "start": true
@@ -352,8 +352,8 @@ Resolve-DnsName hego.intra -Type TXT          # check from a client
 ```
 
 The value found is written into the user's configuration like a server from the JSON.
-`fingerprint` empty = remember the server key on first contact; `historyDays` null = default (90); `allowExit` false
-= the user cannot end the client (autostart is then always on); `installDir` must be writable by the user.
+`fingerprint` empty = remember the server key on first contact; `historyDays` null = keep the current setting;
+`allowExit` false (the default here) = the user cannot end the client (autostart is then always on); `installDir` must be writable by the user.
 
 What it does, every time:
 1. ends the running client of the user (`MessageRouter.exe --exit`, clean – the tray icon disappears; after 15 seconds
