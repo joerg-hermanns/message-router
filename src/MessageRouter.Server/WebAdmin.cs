@@ -264,7 +264,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             server = new
             {
                 machine = Identity.Machine,
-                version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3),
+                version = AppInfo.Version,
                 udpPort = _h.Server.Port,
                 webPort = _cfg.WebPort,
                 fingerprint = _h.Key.Fingerprint,

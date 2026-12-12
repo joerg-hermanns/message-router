@@ -52,7 +52,7 @@ public sealed class RouterServer : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         _socket = Net.CreateUdpSocket(_cfg.Port, _cfg.Listen);
-        _log.Info($"Message Router Server listening on UDP {_socket.LocalEndPoint} – key {_key.Fingerprint}");
+        _log.Info($"Message Router Server {AppInfo.Version} listening on UDP {_socket.LocalEndPoint} – key {_key.Fingerprint}");
         if (_groups.All.Count == 0 && _groups.LoadError != null) _log.Warn(_groups.LoadError);
         var recv = Task.Run(() => ReceiveLoop(ct), ct);
         var engine = Task.Run(() => EngineLoop(ct), ct);

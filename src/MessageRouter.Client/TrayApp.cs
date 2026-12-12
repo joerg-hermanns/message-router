@@ -223,7 +223,7 @@ internal sealed class TrayApp : ApplicationContext
             $"Client key:       {_core.KeyFingerprint}\n" +
             $"Server key:       {_core.ServerFingerprint ?? "–"}\n\n" +
             $"Data folder:      {_cfg.DataDir}\n" +
-            $"Version:          {Application.ProductVersion}";
+            $"Version:          {AppInfo.Version}";
         MessageBox.Show(text, "Message Router – About", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 

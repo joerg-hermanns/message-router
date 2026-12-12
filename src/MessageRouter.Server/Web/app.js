@@ -643,6 +643,8 @@ pages.log = async () => {
   try {
     me = await api('GET', '/me');
     document.getElementById('who').textContent = `${me.user} · ${me.address} · ${me.server.machine}`;
+    document.getElementById('ver').textContent = me.server.version ? 'v' + me.server.version : '';
+    document.title = `Message Router ${me.server.version || ''} – Admin`.replace('  ', ' ');
     await route();
   } catch (e) {
     render(h('div', { class: 'notice bad' }, e.message));

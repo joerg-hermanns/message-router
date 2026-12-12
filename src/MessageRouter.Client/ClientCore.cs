@@ -100,7 +100,7 @@ public sealed class ClientCore : IDisposable
                     status = await _link.RequestAsync<StatusMsg>(new RegisterMsg
                     {
                         Kind = Kinds.Client, Identity = Upn, Machine = Machine, OsUser = Identity.OsUser, InstanceId = InstanceId,
-                        Port = _link.LocalPort, Addresses = Net.LocalAddresses(),
+                        Port = _link.LocalPort, Addresses = Net.LocalAddresses(), Version = AppInfo.Version,
                     }, includeKey: true, ct: ct);
                     _needRegister = false;
                 }

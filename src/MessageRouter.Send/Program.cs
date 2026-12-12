@@ -45,6 +45,7 @@ internal static class Sender
     {
         var a = new Args(argv);
         if (a.Command is null or "help" or "-h" or "--help" or "/?") { Console.WriteLine(Usage); return a.Command is null ? ExitUsage : ExitOk; }
+        if (a.Command is "version" or "--version") { Console.WriteLine($"mrsend {AppInfo.Version}"); return ExitOk; }
         _quiet = a.Flag("--quiet");
         try
         {
@@ -211,6 +212,7 @@ internal static class Sender
         var st = await link.RequestAsync<StatusMsg>(new RegisterMsg
         {
             Kind = Kinds.Sender, Identity = cfg.Name, Machine = Identity.Machine, OsUser = Identity.OsUser, InstanceId = Protocol.NewId(),
+            Version = AppInfo.Version,
         }, includeKey: true);
         switch (st.Status)
         {

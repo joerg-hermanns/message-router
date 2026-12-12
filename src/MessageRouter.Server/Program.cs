@@ -33,6 +33,8 @@ internal sealed class ServerHost : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _restart.Token);
+        Log.Info($"Message Router Server {AppInfo.Version} starting – data folder {DataDir}" +
+                 (Environment.UserInteractive ? "" : " (Windows service)"));
         if (ServiceControl.IsAdmin())
         {
             try { Firewall.Sync(Config, Environment.ProcessPath!, m => Log.Info(m)); }
