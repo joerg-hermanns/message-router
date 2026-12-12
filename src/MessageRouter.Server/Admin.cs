@@ -30,6 +30,12 @@ internal static class Admin
             File.WriteAllText(groups, ServerConfig.DefaultGroupsJson);
             Console.WriteLine($"created: {groups}");
         }
+        var access = Path.Combine(dataDir, "access.txt");
+        if (!File.Exists(access))
+        {
+            File.WriteAllText(access, AccessList.DefaultText);
+            Console.WriteLine($"created: {access} (web admin only from this server – add your admin PCs)");
+        }
         var cfg = ServerConfig.Load(dataDir);
         using var key = KeyPair.LoadOrCreate(cfg.KeyFile, DataProtectionScope.LocalMachine, out bool created);
         if (created) Console.WriteLine($"Server key created: {cfg.KeyFile}");
@@ -38,6 +44,7 @@ internal static class Admin
         Console.WriteLine();
         Console.WriteLine($"Data folder : {dataDir}");
         Console.WriteLine($"UDP-Port    : {cfg.Port}");
+        Console.WriteLine($"Web admin   : {(cfg.WebPort > 0 ? $"https://{Identity.Machine}:{cfg.WebPort}/" : "off")}");
         Console.WriteLine($"Fingerprint : {key.Fingerprint}");
     }
 

@@ -12,6 +12,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <!-- web admin: Kestrel (HTTPS) + Windows authentication -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Negotiate" Version="10.0.16" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- newer native SQLite than the one Microsoft.Data.Sqlite brings (security fixes) -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
@@ -19,6 +22,9 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MessageRouter.Shared\MessageRouter.Shared.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Web\*" LogicalName="web/%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="MessageRouter.Tests" />

@@ -149,9 +149,12 @@ if (-not $NoStart) {
 
 # ---------------------------------------------------------------------------------------- summary
 $cfgPort = 47800
+$webPort = 47843
 try {
     $raw = Get-Content -LiteralPath (Join-Path $DataDir 'server.json') -Raw -Encoding UTF8
     if ($raw -match '"port"\s*:\s*(\d+)') { $cfgPort = [int]$Matches[1] }
+    $webPort = 47843
+    if ($raw -match '"web"\s*:\s*\{[^}]*?"port"\s*:\s*(\d+)') { $webPort = [int]$Matches[1] }
 } catch { }
 $fp = (& $dstExe fingerprint --data $DataDir) -join ''
 Write-Host ''
@@ -161,11 +164,20 @@ Write-Host "  UDP port      : $cfgPort$(if ($NoFirewall) { ' (no firewall rule c
 Write-Host "  Program       : $InstallDir"
 Write-Host "  Data          : $DataDir"
 Write-Host "  Fingerprint   : $fp"
+$fqdn = try { [System.Net.Dns]::GetHostEntry('').HostName } catch { $env:COMPUTERNAME }
+if ($webPort -gt 0) {
+    Write-Host "  Web admin     : https://$($fqdn):$webPort/   (allowed computers: $DataDir\access.txt)"
+} else {
+    Write-Host "  Web admin     : off"
+}
 Write-Host ''
 if (-not $update) {
     Write-Host 'Next steps:'
     Write-Host "  1. DNS: A record or CNAME 'messagerouter' (or the name from the client configuration) pointing to this server."
-    Write-Host "  2. Maintain groups in $DataDir\groups.json (takes effect immediately)."
-    Write-Host "  3. Start the clients, then approve them:  & '$dstExe' clients pending   /   approve <ID>"
+    Write-Host "  2. Web admin: add the IP addresses / DNS names of your admin PCs to $DataDir\access.txt"
+    Write-Host "     (as delivered only this server itself may use it), then open https://$($fqdn):$webPort/"
+    Write-Host "     as a member of the local Administrators group (server.json: web.admins)."
+    Write-Host "  3. Maintain groups (web admin or $DataDir\groups.json), start the clients and approve them in the web admin"
+    Write-Host "     or with  & '$dstExe' clients pending   /   approve <ID>"
     Write-Host "  Optional: enter the fingerprint above as ""serverFingerprint"" in MessageRouter.json / mrsend.json."
 }

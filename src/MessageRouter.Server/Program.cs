@@ -13,6 +13,12 @@ internal sealed class ServerHost : IDisposable
     public required KeyPair Key { get; init; }
     public required Db Db { get; init; }
     public required RouterServer Server { get; init; }
+    public required string DataDir { get; init; }
+    public WebAdmin? Web { get; private set; }
+    private readonly CancellationTokenSource _restart = new();
+
+    /// <summary>Asks <see cref="RunLoopAsync"/> to start the server again with the current configuration (web admin "Apply").</summary>
+    public void RequestRestart() => _restart.Cancel();
 
     public static ServerHost Create(string dataDir, bool console)
     {
@@ -21,10 +27,43 @@ internal sealed class ServerHost : IDisposable
         var log = new FileLog(cfg.LogFile, cfg.LogLevel, cfg.LogMaxSizeMb * 1024L * 1024, cfg.LogKeep, console);
         var key = KeyPair.LoadOrCreate(cfg.KeyFile, DataProtectionScope.LocalMachine, out _);
         var db = new Db(cfg.DbFile);
-        return new ServerHost { Config = cfg, Log = log, Key = key, Db = db, Server = new RouterServer(cfg, key, db, log) };
+        return new ServerHost { Config = cfg, Log = log, Key = key, Db = db, Server = new RouterServer(cfg, key, db, log), DataDir = dataDir };
     }
 
-    public Task RunAsync(CancellationToken ct) => Server.RunAsync(ct);
+    public async Task RunAsync(CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _restart.Token);
+        if (Config.WebPort > 0)
+        {
+            try
+            {
+                Web = new WebAdmin(this);
+                await Web.StartAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Web admin could not be started (port {Config.WebPort}): {ex.Message}"); Log.Debug(ex.ToString());
+                Web = null;
+            }
+        }
+        try { await Server.RunAsync(linked.Token).ConfigureAwait(false); }
+        finally
+        {
+            if (Web != null) await Web.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Runs the server until <paramref name="ct"/> is cancelled; a restart request from the web admin starts it again.</summary>
+    public static async Task RunLoopAsync(string dataDir, bool console, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            using var host = Create(dataDir, console);
+            await host.RunAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) break;
+            host.Log.Info("Restarting with the new configuration …");
+        }
+    }
 
     public void Dispose()
     {
@@ -90,10 +129,9 @@ internal static class Cli
 
                 case "run":
                 {
-                    using var host = ServerHost.Create(dataDir, console: true);
                     using var cts = new CancellationTokenSource();
                     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-                    host.RunAsync(cts.Token).GetAwaiter().GetResult();
+                    ServerHost.RunLoopAsync(dataDir, console: true, cts.Token).GetAwaiter().GetResult();
                     return 0;
                 }
 

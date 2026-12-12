@@ -1,0 +1,465 @@
+'use strict';
+// Message Router web admin – plain JavaScript, no external files. All text goes through textContent (no innerHTML).
+
+// ------------------------------------------------------------------------------------------------ helpers
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+async function api(method, path, body, headers) {
+  const opt = { method, headers: { 'X-MessageRouter': '1', ...(headers || {}) }, credentials: 'same-origin' };
+  if (body instanceof Blob) opt.body = body;
+  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch('/api' + path, opt);
+  const type = r.headers.get('Content-Type') || '';
+  const data = type.includes('json') ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || (typeof data === 'string' && data) || `HTTP ${r.status}`);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, error) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (error ? ' error' : '');
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 8000 : 3500);
+}
+
+const pad = n => String(n).padStart(2, '0');
+function fmt(ms) {
+  if (!ms) return '–';
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function ago(ms) {
+  if (!ms) return '–';
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return `${Math.max(s, 0)} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+const st = (cls, text) => h('span', { class: 'st ' + cls }, text || cls);
+const sev = s => h('span', { class: 'sev ' + s }, s);
+const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), rows instanceof Node && rows.tagName === 'TBODY' ? rows : h('tbody', {}, rows)));
+const main = () => document.getElementById('main');
+function render(...nodes) { main().replaceChildren(...nodes.flat(Infinity).filter(n => n !== null && n !== undefined && n !== false)); }
+async function guarded(fn, button) {
+  if (button) button.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, true); } finally { if (button) button.disabled = false; }
+}
+
+// ------------------------------------------------------------------------------------------------ routing
+let me = null;
+let leaveGuard = null;   // returns true when the current page has unsaved changes
+const pages = {};
+
+async function route() {
+  const page = (location.hash || '#overview').slice(1).split('/')[0];
+  const fn = pages[page] || pages.overview;
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  leaveGuard = null;
+  try { await fn(); } catch (e) { render(h('div', { class: 'notice bad' }, e.message)); }
+  refreshBadge();
+}
+
+window.addEventListener('hashchange', route);
+window.addEventListener('beforeunload', e => { if (leaveGuard && leaveGuard()) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('click', e => {
+  const a = e.target.closest('#nav a');
+  if (a && leaveGuard && leaveGuard() && !confirm('Discard unsaved changes?')) e.preventDefault();
+});
+
+async function refreshBadge() {
+  try {
+    const regs = await api('GET', '/registrations?status=pending');
+    const b = document.getElementById('badge-pending');
+    b.textContent = regs.length;
+    b.hidden = regs.length === 0;
+  } catch { /* ignore */ }
+}
+
+// ------------------------------------------------------------------------------------------------ overview
+pages.overview = async () => {
+  const o = await api('GET', '/overview');
+  const s = me.server;
+  const card = (v, l, href, alert) => h('a', { class: 'card' + (alert ? ' alert' : ''), href: href || null }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l));
+  render(
+    h('h1', {}, 'Overview'),
+    o.groupsError ? h('div', { class: 'notice bad' }, 'groups.json: ', o.groupsError) : null,
+    o.accessActive ? null : h('div', { class: 'notice warn' }, 'The access list is off – the web admin can be reached from every address. ', h('a', { href: '#access' }, 'Set up the access list')),
+    h('div', { class: 'cards' },
+      card(o.pending, 'waiting for approval', '#registrations', o.pending > 0),
+      card(o.usersOnline, 'users online', '#online'),
+      card(o.sessionsOnline, 'clients online', '#online'),
+      card(o.clients, 'approved clients', '#registrations'),
+      card(o.senders, 'approved senders', '#registrations'),
+      card(o.messages24h, 'messages (24 h)', '#messages'),
+      card(o.groups, 'groups', '#groups'),
+      card(o.sound ? 'yes' : 'no', 'alarm sound set', '#settings')),
+    h('h2', {}, 'Server'),
+    h('table', { class: 'kv' }, h('tbody', {},
+      [['Computer', s.machine], ['Version', s.version], ['UDP port (clients, senders)', s.udpPort], ['Web admin port (HTTPS)', s.webPort],
+       ['Server key fingerprint', h('span', { class: 'mono' }, s.fingerprint)],
+       ['Web certificate (SHA-256)', h('span', { class: 'mono' }, s.certificate || '–')],
+       ['Data folder', h('span', { class: 'mono' }, s.dataDir)]]
+        .map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v))))));
+};
+
+// ------------------------------------------------------------------------------------------------ registrations
+pages.registrations = async () => {
+  const status = sessionStorage.getItem('regFilter') || 'pending';
+  const filter = h('select', { onchange: e => { sessionStorage.setItem('regFilter', e.target.value); route(); } },
+    ['pending', 'approved', 'rejected', 'all'].map(x => h('option', { value: x, selected: x === status || null }, x)));
+  const search = h('input', { type: 'search', placeholder: 'Filter (name, computer, ID) …', value: sessionStorage.getItem('regSearch') || '' });
+  const regs = await api('GET', '/registrations?status=' + status);
+  const body = h('tbody');
+  const fill = () => {
+    const q = search.value.trim().toLowerCase();
+    sessionStorage.setItem('regSearch', search.value);
+    body.replaceChildren(...regs
+      .filter(r => !q || [r.identity, r.machine, r.osUser, r.shortId, r.lastAddress].join(' ').toLowerCase().includes(q))
+      .map(r => {
+        const act = (label, cls, fn) => h('button', { class: 'mini ' + cls, onclick: e => guarded(fn, e.target) }, label);
+        const decide = a => async () => { await api('POST', `/registrations/${r.keyId}/${a}`); toast(`${r.identity}: ${a === 'approve' ? 'approved' : 'rejected'}`); route(); };
+        return h('tr', {},
+          h('td', {}, st(r.status === 'pending' ? 'pending' : r.status)),
+          h('td', {}, r.kind),
+          h('td', {}, h('span', { class: 'dot' + (r.online ? ' on' : ''), title: r.online ? 'online' : 'offline' }), ' ', r.identity),
+          h('td', {}, r.machine, h('div', { class: 'small muted' }, r.osUser)),
+          h('td', { class: 'mono' }, r.shortId, h('div', { class: 'fp', title: 'key fingerprint' }, r.fingerprint)),
+          h('td', { class: 'nowrap' }, fmt(r.createdAt)),
+          h('td', { class: 'nowrap' }, ago(r.lastSeen), h('div', { class: 'small muted' }, r.lastAddress || '')),
+          h('td', { class: 'nowrap' },
+            r.status !== 'approved' ? act('Approve', 'ok', decide('approve')) : null, ' ',
+            r.status !== 'rejected' ? act('Reject', 'danger', decide('reject')) : null, ' ',
+            act('Delete', '', async () => {
+              if (!confirm(`Delete the registration of ${r.identity} (${r.machine})?\nIf this client registers again, it must be approved again.`)) return;
+              await api('DELETE', `/registrations/${r.keyId}`); toast('deleted'); route();
+            })));
+      }));
+    if (!body.children.length) body.append(h('tr', {}, h('td', { colspan: 8, class: 'muted' }, 'none')));
+  };
+  search.addEventListener('input', fill);
+  const pendingCount = regs.filter(r => r.status === 'pending').length;
+  render(
+    h('h1', {}, 'Approvals'),
+    h('p', { class: 'muted' }, 'New clients and senders register with their own key and must be approved before they receive or send messages. ',
+      'Compare the key fingerprint with the one the client shows (tray → About) if in doubt.'),
+    h('div', { class: 'toolbar' }, filter, search, h('span', { class: 'grow' }),
+      status === 'pending' && pendingCount > 1 ? h('button', { class: 'ok', onclick: e => guarded(async () => {
+        if (!confirm(`Approve all ${pendingCount} waiting registrations?`)) return;
+        for (const r of regs.filter(x => x.status === 'pending')) await api('POST', `/registrations/${r.keyId}/approve`);
+        toast('all approved'); route();
+      }, e.target) }, 'Approve all') : null,
+      h('button', { onclick: route }, 'Refresh')),
+    table(['Status', 'Type', 'Identity', 'Computer / Windows user', 'ID / key', 'Registered', 'Last seen', ''], body));
+  fill();
+};
+
+// ------------------------------------------------------------------------------------------------ online
+pages.online = async () => {
+  const all = sessionStorage.getItem('sesAll') === '1';
+  const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
+  render(
+    h('h1', {}, 'Clients online'),
+    h('div', { class: 'toolbar' },
+      h('label', {}, h('input', { type: 'checkbox', checked: all, onchange: e => { sessionStorage.setItem('sesAll', e.target.checked ? '1' : ''); route(); } }), ' show offline clients too'),
+      h('span', { class: 'grow' }), h('span', { class: 'muted' }, `${list.length} client(s)`), h('button', { onclick: route }, 'Refresh')),
+    table(['', 'User (UPN)', 'Computer', 'Addresses', 'Port', 'Version', 'Online since', 'Last report'],
+      list.length ? list.map(s => h('tr', {},
+        h('td', {}, st(s.online ? 'online' : 'offline')),
+        h('td', {}, s.upn), h('td', {}, s.machine),
+        h('td', { class: 'mono small' }, (s.addresses || []).join(', '), s.observed ? h('div', { class: 'muted' }, 'seen from ' + s.observed) : null),
+        h('td', {}, s.port), h('td', {}, s.version),
+        h('td', { class: 'nowrap' }, fmt(s.startedAt)), h('td', { class: 'nowrap' }, ago(s.lastSeen))))
+        : h('tr', {}, h('td', { colspan: 8, class: 'muted' }, 'no clients online'))));
+};
+
+// ------------------------------------------------------------------------------------------------ messages
+const stateLabel = { pending: 'open', received: 'received', confirmed: 'confirmed', timeout: 'timeout', expired: 'not delivered' };
+const reasonLabel = { confirmed: 'confirmed', timeout: 'timeout', dismissed: 'confirmed elsewhere' };
+
+pages.messages = async () => {
+  const user = h('input', { type: 'search', placeholder: 'only messages to user (UPN) …', value: sessionStorage.getItem('msgUser') || '' });
+  const detail = h('div', { class: 'detail' });
+  const body = h('tbody');
+  const load = async () => {
+    sessionStorage.setItem('msgUser', user.value.trim());
+    const list = await api('GET', '/messages?limit=300' + (user.value.trim() ? '&user=' + encodeURIComponent(user.value.trim()) : ''));
+    body.replaceChildren(...(list.length ? list.map(m => {
+      const tr = h('tr', { class: 'click', onclick: () => {
+        body.querySelectorAll('tr').forEach(x => x.classList.remove('sel'));
+        tr.classList.add('sel');
+        guarded(() => showMessage(m.id, detail));
+      } },
+        h('td', { class: 'nowrap' }, fmt(m.createdAt)), h('td', {}, sev(m.severity)),
+        h('td', {}, m.fromLabel || m.sender, m.fromLabel ? h('div', { class: 'small muted' }, m.sender) : null),
+        h('td', {}, m.targets),
+        h('td', {}, h('b', {}, m.title || ''), h('div', { class: 'small muted' }, m.preview)),
+        h('td', { class: 'nowrap' }, `${m.confirmed}/${m.recipients} confirmed`,
+          h('div', { class: 'small muted' }, [m.received ? `${m.received} received` : '', m.pending ? `${m.pending} open` : '',
+            m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · '))));
+      return tr;
+    }) : [h('tr', {}, h('td', { colspan: 6, class: 'muted' }, 'no messages'))]));
+  };
+  user.addEventListener('change', () => guarded(load));
+  render(h('h1', {}, 'Messages'),
+    h('div', { class: 'toolbar' }, user, h('button', { onclick: () => guarded(load) }, 'Refresh'), h('span', { class: 'grow' }), h('a', { href: '#send' }, 'Send message …')),
+    table(['Sent', 'Severity', 'From', 'To', 'Title / text', 'Status'], body), detail);
+  await load();
+};
+
+async function showMessage(id, target) {
+  const m = await api('GET', '/messages/' + encodeURIComponent(id));
+  target.replaceChildren(h('div', { class: 'panel' },
+    h('h2', { style: null }, m.title || '(no title)', ' ', sev(m.severity)),
+    h('p', { class: 'muted' }, `ID ${m.id} · ${fmt(m.createdAt)} · from ${m.fromLabel ? m.fromLabel + ' (' + m.sender + ')' : m.sender} · to ${m.targets} · `,
+      m.timeout ? `display time ${m.timeout} s` : 'shown until confirmed', ` · delivery until ${fmt(m.expiresAt)}`),
+    h('pre', { class: 'text' }, m.text),
+    h('h2', {}, 'Recipients'),
+    table(['User', 'State', 'Received', 'Confirmed', 'Clients'], m.recipients.map(r => h('tr', {},
+      h('td', {}, r.upn), h('td', {}, st(r.state, stateLabel[r.state])),
+      h('td', { class: 'nowrap' }, fmt(r.receivedAt)), h('td', { class: 'nowrap' }, fmt(r.confirmedAt)),
+      h('td', { class: 'small' }, r.clients.length ? r.clients.map(c => h('div', {},
+        h('b', {}, c.machine), ': sent ', fmt(c.sentAt), ' · received ', fmt(c.receivedAt),
+        c.closedAt ? ` · closed ${fmt(c.closedAt)} (${reasonLabel[c.closeReason] || c.closeReason})` : '')) : h('span', { class: 'muted' }, 'not sent yet (offline)')))))));
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ------------------------------------------------------------------------------------------------ send
+pages.send = async () => {
+  const g = await api('GET', '/groups');
+  const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name })), g.known.map(u => h('option', { value: u })));
+  const to = h('input', { type: 'text', list: 'targets', placeholder: 'user@domain, @group, …', autocomplete: 'off' });
+  const title = h('input', { type: 'text', maxlength: 200, placeholder: 'shown in the title bar of the pop-up' });
+  const text = h('textarea', { rows: 9, placeholder: 'Text (several lines possible)' });
+  const severity = h('select', {}, ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(s => h('option', { value: s, selected: s === 'MEDIUM' || null }, s)));
+  const timeout = h('input', { type: 'number', min: 0, max: 604800, value: 0 });
+  const format = h('select', {}, h('option', { value: 'markup' }, 'formatted (markup)'), h('option', { value: 'plain' }, 'plain text'));
+  const from = h('input', { type: 'text', maxlength: 100, placeholder: 'optional, e.g. IT department' });
+  const result = h('div');
+  const send = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    if (severity.value === 'CRITICAL' && !confirm('Send as CRITICAL? The pop-up plays the alarm sound until confirmed.')) return;
+    const r = await api('POST', '/send', { to: to.value, title: title.value, text: text.value, severity: severity.value,
+      timeout: parseInt(timeout.value || '0', 10), format: format.value, from: from.value });
+    result.replaceChildren(h('div', { class: 'notice info' }, `Message ${r.id} sent to ${r.recipients.length} user(s), ${r.online} client(s) online.`,
+      r.unknown.length ? h('div', {}, 'Never seen (no approved client yet): ' + r.unknown.join(', ')) : null,
+      h('div', {}, h('a', { href: '#messages' }, 'Show in messages'))));
+    toast('sent');
+  }, e.target) }, 'Send');
+  const field = (label, el, hint) => h('label', { class: 'field' }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
+  render(h('h1', {}, 'Send message'), options,
+    h('div', { class: 'panel' },
+      field('To', to, 'UPNs and @groups, separated by commas. Senders from the web admin appear as "web:' + me.user + '".'),
+      field('Title', title),
+      field('Text', text, 'Formatting: **bold** *italic* __underlined__ ~~struck~~ `code`, # heading, - list, --- line, [red]…[/red] (red, green, blue, orange, gray, purple)'),
+      h('div', { class: 'row' }, field('Severity', severity), field('Display time (seconds)', timeout, '0 = until the user confirms'), field('Format', format), field('From (label)', from)),
+      send),
+    result);
+};
+
+// ------------------------------------------------------------------------------------------------ groups
+pages.groups = async () => {
+  const data = await api('GET', '/groups');
+  let groups = data.groups.map(g => ({ name: g.name, members: [...g.members], resolved: g.resolved, orig: g.name }));
+  let dirty = false;
+  leaveGuard = () => dirty;
+  const state = h('span', { class: 'dirty' });
+  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const list = h('div');
+  const datalist = h('datalist', { id: 'members' });
+
+  const fillDatalist = () => datalist.replaceChildren(
+    ...groups.filter(g => g.name).map(g => h('option', { value: '@' + g.name })), ...data.known.map(u => h('option', { value: u })));
+
+  const draw = () => {
+    fillDatalist();
+    list.replaceChildren(...groups.map((g, i) => {
+      const add = h('input', { type: 'text', list: 'members', placeholder: 'user@domain, *@domain or @group', autocomplete: 'off' });
+      const addMember = () => {
+        const vals = add.value.split(/[,;\s]+/).map(v => v.trim()).filter(Boolean);
+        if (!vals.length) return;
+        for (const v of vals) if (!g.members.some(m => m.toLowerCase() === v.toLowerCase())) g.members.push(v);
+        setDirty(); draw();
+      };
+      add.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMember(); } });
+      return h('div', { class: 'group-card' },
+        h('div', { class: 'head' }, h('b', {}, '@'),
+          h('input', { type: 'text', value: g.name, placeholder: 'group name', oninput: e => { g.name = e.target.value.trim(); setDirty(); fillDatalist(); } }),
+          h('span', { class: 'muted' }, `${g.members.length} member(s)`),
+          h('span', { class: 'grow', style: null }),
+          h('button', { class: 'mini danger', onclick: () => {
+            if (!confirm(`Delete group @${g.name || '(new)'}?`)) return;
+            groups.splice(i, 1); setDirty(); draw();
+          } }, 'Delete group')),
+        h('div', { class: 'chips' }, g.members.length ? g.members.map((m, j) => h('span', { class: 'chip' + (m.startsWith('@') ? ' group' : '') }, m,
+          h('button', { title: 'remove', onclick: () => { g.members.splice(j, 1); setDirty(); draw(); } }, '×'))) : h('span', { class: 'muted' }, 'no members')),
+        h('div', { class: 'add' }, add, h('button', { onclick: addMember }, 'Add')),
+        g.resolved && g.orig === g.name
+          ? h('div', { class: 'resolved' }, `Resolves to ${g.resolved.length} user(s)` + (g.resolved.length ? ': ' + g.resolved.join(', ') : '') + (dirty ? ' (as saved)' : ''))
+          : null);
+    }));
+  };
+
+  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/groups', { groups: groups.map(g => ({ name: g.name, members: g.members })) });
+    dirty = false; toast('Groups saved – they apply immediately'); route();
+  }, e.target) }, 'Save');
+  render(h('h1', {}, 'Groups'),
+    data.error ? h('div', { class: 'notice bad' }, data.error) : null,
+    h('p', { class: 'muted' }, 'Senders address a group as @name. Members: UPNs (user@domain), patterns with * (match the UPNs of approved clients, e.g. *@hego.de) or other groups (@name). ',
+      'Saved to groups.json; changes apply immediately. Comments in groups.json are replaced by a standard header.'),
+    datalist,
+    h('div', { class: 'toolbar' },
+      h('button', { onclick: () => { groups.push({ name: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); } }, '+ New group'),
+      save, h('button', { onclick: () => { if (!dirty || confirm('Discard changes?')) { dirty = false; route(); } } }, 'Discard'), state),
+    list);
+  draw();
+};
+
+// ------------------------------------------------------------------------------------------------ access list
+pages.access = async () => {
+  const a = await api('GET', '/access');
+  let entries = a.entries.map(e => ({ value: e.value, note: e.note, dns: e.dns, ips: e.ips, error: e.error }));
+  let enabled = a.enabled;
+  let dirty = false;
+  leaveGuard = () => dirty;
+  const state = h('span', { class: 'dirty' });
+  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const body = h('tbody');
+  const draw = () => body.replaceChildren(...(entries.length ? entries.map((e, i) => h('tr', {},
+    h('td', {}, h('input', { type: 'text', value: e.value, size: 32, oninput: ev => { e.value = ev.target.value; e.ips = null; setDirty(); } })),
+    h('td', {}, h('input', { type: 'text', value: e.note, size: 32, oninput: ev => { e.note = ev.target.value; setDirty(); } })),
+    h('td', { class: 'small mono' }, e.dns ? (e.error ? h('span', { class: 'st off' }, e.error) : (e.ips || []).join(', ')) : ''),
+    h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
+    : [h('tr', {}, h('td', { colspan: 4, class: 'muted' }, 'no entries – no restriction'))]));
+  const add = (value, note) => { entries.push({ value, note: note || '', dns: false }); setDirty(); draw(); };
+  render(h('h1', {}, 'Access list'),
+    h('p', { class: 'muted' }, 'The web admin may only be used from these computers: IP addresses, networks (CIDR, e.g. 192.168.10.0/24) or DNS names ',
+      '(resolved every minute, so dynamic addresses work). Everybody else gets "access denied" before logging on. ',
+      'Stored in ', h('span', { class: 'mono' }, a.file), ' – if you lock yourself out, edit that file on the server (changes apply within seconds).'),
+    a.problems.length ? h('div', { class: 'notice bad' }, 'Invalid lines in the file (ignored): ', a.problems.join('; ')) : null,
+    h('div', { class: 'toolbar' },
+      h('label', {}, h('input', { type: 'checkbox', checked: enabled, onchange: e => { enabled = e.target.checked; setDirty(); } }), ' access list enabled'),
+      h('span', { class: 'muted' }, 'Your address: ', h('span', { class: 'mono' }, a.myAddress || '?'))),
+    table(['IP address / network / DNS name', 'Note', 'Resolves to', ''], body),
+    h('div', { class: 'toolbar', style: null },
+      h('span', {}, ''),
+      h('button', { onclick: () => add('') }, '+ Entry'),
+      h('button', { onclick: () => add(a.myAddress, 'added from the web admin') }, '+ My address'),
+      h('button', { class: 'primary', onclick: e => guarded(async () => {
+        await api('PUT', '/access', { enabled, entries: entries.filter(x => x.value.trim()).map(x => ({ value: x.value.trim(), note: x.note })) });
+        dirty = false; toast('Access list saved'); route();
+      }, e.target) }, 'Save'), state));
+  draw();
+};
+
+// ------------------------------------------------------------------------------------------------ settings
+pages.settings = async () => {
+  const cfg = await api('GET', '/config');
+  const snd = await api('GET', '/sound');
+  const text = h('textarea', { class: 'code', spellcheck: 'false' });
+  text.value = cfg.text;
+  let dirty = false;
+  leaveGuard = () => dirty;
+  text.addEventListener('input', () => { dirty = true; });
+  const saveCfg = apply => async e => guarded(async () => {
+    if (apply && !confirm('Save and restart the server now? Clients reconnect by themselves within a few seconds.')) return;
+    const r = await api('PUT', '/config', { text: text.value, apply });
+    dirty = false;
+    if (!r.restarting) { toast('Saved – applies at the next restart'); return; }
+    toast('Saved – the server restarts …');
+    if (r.webPort !== me.server.webPort) {
+      render(h('div', { class: 'notice info' }, 'The web admin moves to port ' + r.webPort + ': ',
+        h('a', { href: `https://${location.hostname}:${r.webPort}/` }, `https://${location.hostname}:${r.webPort}/`)));
+      return;
+    }
+    setTimeout(async () => { try { me = await api('GET', '/me'); } catch { /* still restarting */ } route(); }, 4000);
+  }, e.target);
+
+  const file = h('input', { type: 'file', accept: '.wav,.mp3,audio/wav,audio/mpeg' });
+  const upload = h('button', { onclick: e => guarded(async () => {
+    const f = file.files[0];
+    if (!f) { toast('Choose a .wav or .mp3 file first', true); return; }
+    await api('PUT', '/sound', f, { 'X-File-Name': encodeURIComponent(f.name) });
+    toast('Alarm sound saved – clients load it at their next start'); route();
+  }, e.target) }, 'Upload');
+
+  render(h('h1', {}, 'Settings'),
+    h('h2', {}, 'Alarm sound for CRITICAL messages'),
+    h('div', { class: 'panel' },
+      snd.hash
+        ? h('div', {}, `${snd.ext.toUpperCase()}, ${Math.round(snd.size / 1024)} KB · SHA-256 `, h('span', { class: 'mono small' }, snd.hash),
+          h('div', {}, h('audio', { controls: true, src: '/api/sound/file?h=' + snd.hash, preload: 'none' })))
+        : h('div', { class: 'muted' }, 'none – clients use their built-in alarm sound'),
+      h('div', { class: 'toolbar', style: null }, file, upload,
+        snd.hash ? h('button', { class: 'danger', onclick: e => guarded(async () => {
+          if (!confirm('Remove the alarm sound? Clients fall back to their built-in sound.')) return;
+          await api('DELETE', '/sound'); toast('removed'); route();
+        }, e.target) }, 'Remove') : null),
+      h('div', { class: 'small muted' }, '.wav or .mp3, at most 5 MB. Clients download it when it changed (at start).')),
+    h('h2', {}, 'server.json'),
+    h('p', { class: 'muted' }, 'JSON with comments. Most settings need a restart of the server; "Save and restart" does that in a few seconds without stopping the service. ',
+      'Groups and the access list apply immediately and are edited on their own pages. A copy of the previous file is kept as server.json.bak.'),
+    text,
+    h('div', { class: 'toolbar', style: null },
+      h('button', { onclick: saveCfg(false) }, 'Save'),
+      h('button', { class: 'primary', onclick: saveCfg(true) }, 'Save and restart'),
+      h('span', { class: 'grow' }),
+      h('button', { onclick: e => guarded(async () => {
+        if (!confirm('Restart the server now?')) return;
+        await api('POST', '/restart'); toast('restarting …'); setTimeout(route, 4000);
+      }, e.target) }, 'Restart server')));
+};
+
+// ------------------------------------------------------------------------------------------------ log
+let logTimer;
+pages.log = async () => {
+  const lines = h('select', {}, [200, 500, 1000, 3000].map(n => h('option', { value: n }, `${n} lines`)));
+  const auto = h('input', { type: 'checkbox' });
+  const pre = h('pre', { class: 'log' });
+  const load = async () => {
+    const r = await api('GET', '/log?lines=' + lines.value);
+    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    pre.replaceChildren(...r.lines.map(l => {
+      const lvl = (l.match(/^\S+ \S+ (\w+)/) || [])[1] || '';
+      return h('div', { class: lvl === 'WARNING' ? 'WARN' : lvl }, l);
+    }));
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  };
+  clearInterval(logTimer);
+  logTimer = setInterval(() => { if (location.hash !== '#log') clearInterval(logTimer); else if (auto.checked) guarded(load); }, 3000);
+  lines.addEventListener('change', () => guarded(load));
+  render(h('h1', {}, 'Log'),
+    h('div', { class: 'toolbar' }, lines, h('label', {}, auto, ' refresh automatically'), h('button', { onclick: () => guarded(load) }, 'Refresh')),
+    pre);
+  await load();
+  pre.scrollTop = pre.scrollHeight;
+};
+
+// ------------------------------------------------------------------------------------------------ start
+(async () => {
+  try {
+    me = await api('GET', '/me');
+    document.getElementById('who').textContent = `${me.user} · ${me.address} · ${me.server.machine}`;
+    await route();
+  } catch (e) {
+    render(h('div', { class: 'notice bad' }, e.message));
+  }
+})();

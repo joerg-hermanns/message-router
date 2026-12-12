@@ -19,6 +19,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Control _invoker = new();
     private HistoryForm? _history;
     private readonly TrayPromoter? _promoter;
+    private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
     private ConnState _lastState = ConnState.Connecting;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "MessageRouter";
@@ -54,6 +55,12 @@ internal sealed class TrayApp : ApplicationContext
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => ShowHistory();
         if (cfg.PinTrayIcon) _promoter = new TrayPromoter(log);
+        _pruneTimer.Tick += (_, _) =>
+        {
+            int n = _store.Prune();
+            if (n > 0) _log.Info($"History: {n} message(s) older than {cfg.HistoryDays} days deleted");
+        };
+        _pruneTimer.Start();
 
         _core.StateChanged += OnStateChanged;
         _core.MessageArrived += ShowPopup;
@@ -193,6 +200,7 @@ internal sealed class TrayApp : ApplicationContext
         foreach (var p in _popups.ToList()) { p.ClosedWith -= OnPopupClosed; p.Close(); }
         _alarm.Dispose();
         _promoter?.Dispose();
+        _pruneTimer.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         _core.Dispose();

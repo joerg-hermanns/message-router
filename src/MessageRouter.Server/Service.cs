@@ -25,16 +25,15 @@ internal sealed class RouterService : ServiceBase
     protected override void OnStart(string[] args)
     {
         _cts = new CancellationTokenSource();
-        var host = ServerHost.Create(dataDir, console: false);
         _run = Task.Run(async () =>
         {
-            try { await host.RunAsync(_cts.Token); }
+            try { await ServerHost.RunLoopAsync(dataDir, console: false, _cts.Token); }
             catch (Exception ex)
             {
-                host.Log.Error($"Service stopped because of an error: {ex}");
+                try { File.AppendAllText(Path.Combine(dataDir, "server.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} ERROR Service stopped because of an error: {ex}{Environment.NewLine}"); } catch { }
+                try { EventLog.WriteEntry(Name, $"Message Router stopped because of an error: {ex.Message}", EventLogEntryType.Error); } catch { }
                 Stop();
             }
-            finally { host.Dispose(); }
         });
     }
 
@@ -90,6 +89,9 @@ internal static class ServiceControl
                 if (firewall)
                     Netsh("advfirewall", "firewall", "add", "rule", $"name={FirewallRule(cfg.Port)}", "dir=in", "action=allow",
                           "protocol=UDP", $"localport={cfg.Port}", $"program={exe}", "enable=yes");
+                if (firewall && cfg.WebPort > 0)   // who may use the web admin: access.txt
+                    Netsh("advfirewall", "firewall", "add", "rule", $"name=Message Router web admin (TCP {cfg.WebPort})", "dir=in", "action=allow",
+                          "protocol=TCP", $"localport={cfg.WebPort}", $"program={exe}", "enable=yes");
                 if (!start)
                 {
                     Console.WriteLine($"Service '{Name}' installed (UDP {cfg.Port}), not started.");

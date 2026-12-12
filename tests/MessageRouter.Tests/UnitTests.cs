@@ -154,3 +154,62 @@ public class ConfigFileTests
         Assert.Throws<FormatException>(() => JsonConfig.CheckFingerprint(fp.Replace("AB12 AB12", "AB12 XY12")));
     }
 }
+
+public class AccessListTests
+{
+    private sealed class NullLog : ILog
+    {
+        public void Write(LogLevel level, string text) { }
+    }
+
+    private static AccessList Make(string text, Dictionary<string, string[]>? dns = null)
+    {
+        var f = Path.Combine(Path.GetTempPath(), $"mr-access-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(f, text);
+        return new AccessList(f, new NullLog(),
+            resolve: n => dns != null && dns.TryGetValue(n, out var a) ? a.Select(System.Net.IPAddress.Parse).ToArray()
+                        : throw new System.Net.Sockets.SocketException(11001),
+            background: false);
+    }
+
+    [Fact]
+    public void ParsesEntriesAndChecks()
+    {
+        using var a = Make("enabled: yes\n192.168.10.7/24 # office\n10.0.0.5\n::1\nadmin-pc.hego.intra\nkaputt/x\n",
+                           new() { ["admin-pc.hego.intra"] = ["10.9.9.9"] });
+        Assert.True(a.Active);
+        Assert.Equal(4, a.Entries.Count);
+        Assert.Single(a.Problems);
+        Assert.True(a.Check(System.Net.IPAddress.Parse("192.168.10.200")));
+        Assert.True(a.Check(System.Net.IPAddress.Parse("::ffff:10.0.0.5")));      // IPv4-mapped (dual-mode socket)
+        Assert.True(a.Check(System.Net.IPAddress.IPv6Loopback));
+        Assert.True(a.Check(System.Net.IPAddress.Parse("10.9.9.9")));             // DNS name
+        Assert.False(a.Check(System.Net.IPAddress.Parse("192.168.11.1")));
+        Assert.False(a.Check(System.Net.IPAddress.Loopback));
+    }
+
+    [Fact]
+    public void DisabledOrEmptyAllowsAll()
+    {
+        using var off = Make("enabled: no\n10.0.0.5\n");
+        Assert.True(off.Check(System.Net.IPAddress.Parse("1.2.3.4")));
+        using var empty = Make("# nothing\n");
+        Assert.True(empty.Check(System.Net.IPAddress.Parse("1.2.3.4")));
+    }
+
+    [Fact]
+    public void LockOutGuardAndRender()
+    {
+        using var a = Make("enabled: yes\n127.0.0.1\n");
+        var (e, _) = AccessList.ParseEntry("10.0.0.0/8", "lan");
+        Assert.False(a.WouldAllow(true, [e!], System.Net.IPAddress.Loopback));
+        Assert.True(a.WouldAllow(true, [e!], System.Net.IPAddress.Parse("10.1.2.3")));
+        Assert.True(a.WouldAllow(false, [e!], System.Net.IPAddress.Loopback));
+        var text = AccessList.RenderText(true, [e!]);
+        var (en, list, problems) = AccessList.ParseText(text);
+        Assert.True(en);
+        Assert.Equal("10.0.0.0/8", Assert.Single(list).Value);
+        Assert.Equal("lan", list[0].Note);
+        Assert.Empty(problems);
+    }
+}

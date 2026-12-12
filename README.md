@@ -1,4 +1,4 @@
-﻿# Message Router
+# Message Router
 
 A small **internal pop-up messaging system** for Windows networks: a central server (Windows service) delivers short
 messages to logged-on users – addressed by their **UPN** or as a **@group** – and shows them as a pop-up window,
@@ -19,7 +19,8 @@ confirmation are recorded per client. Messages are sent with a separate command 
 > vulnerabilities please report privately (see [SECURITY.md](SECURITY.md)). Messages can reach every user of your
 > network: approve only clients and senders you know, and keep the server's data folder private.
 
-**Contents:** [Components](#components) · [Server](#server-installation) · [DNS](#dns) · [Clients](#clients) ·
+**Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
+[Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
 [MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
@@ -28,7 +29,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 
 | File | Purpose |
 |---|---|
-| `MessageRouterServer.exe` | the server – Windows service, administration on the command line |
+| `MessageRouterServer.exe` | the server – Windows service with a web admin (HTTPS) and a command line |
 | `MessageRouter.exe` | the client – one portable EXE, no installation, no administrator rights, runs in the tray |
 | `install-server.ps1` | installs / updates / removes the server as Windows service |
 | `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
@@ -36,7 +37,49 @@ confirmation are recorded per client. Messages are sent with a separate command 
 | `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
 
 All three EXE files are self-contained (.NET 10 included) – nothing has to be installed on servers or clients.
-The user interface and messages are in German.
+The user interface is in English.
+
+## Requirements
+
+**Server**
+
+- Windows Server 2016 or newer, 64 bit (Windows 10/11 for tests). Nothing else to install – no .NET, no IIS, no SQL
+  server.
+- Administrator rights for the installation (service, firewall rules, `C:\Program Files`).
+- A fixed IP address and a **DNS record** the clients can resolve: A record or CNAME `messagerouter` in the clients'
+  DNS suffix (or the name configured on the clients), see [DNS](#dns).
+- **Network:** clients and senders must reach the server on **UDP 47800**; the server answers over the same UDP flow
+  (stateful firewalls pass it). Admin PCs must reach **TCP 47843** (web admin). `install-server.ps1` opens both
+  ports in the Windows firewall of the server; firewalls between networks have to allow them, too. Their UDP
+  session timeout must be longer than the client heartbeat (25 s; lower `heartbeatSeconds` if needed).
+- **Clocks** of server, clients and senders within 10 minutes of each other (normal with domain time sync).
+- **Web admin:** a current browser (Edge, Chrome, Firefox). Logon is Windows authentication (Kerberos / NTLM), so
+  the server and the admins should be in the domain; admin accounts must be members of the local *Administrators*
+  group of the server (domain accounts – local accounts other than the built-in Administrator are filtered over the
+  network) or of a group configured in `web.admins`. For logon without a prompt, the server's name must be in the
+  browser's *Local intranet* zone (or allowed by policy). The certificate is self-signed unless you configure one
+  from your PKI – see [Web admin](#web-admin).
+
+**Clients** (`MessageRouter.exe`)
+
+- Windows 10 or 11, 64 bit – also Windows Server with Remote Desktop / terminal services (each session runs its own
+  client). No installation, no administrator rights, no .NET installation.
+- The user needs write access to `%LOCALAPPDATA%` (keys, history, log). The EXE may be started from a share or a
+  read-only folder; if Windows blocks it after a download, use *Properties → Unblock* or `Unblock-File`; with
+  AppLocker / WDAC an allow rule for the EXE.
+- The server name resolves via DNS and **UDP 47800 outbound** to the server is allowed. No inbound firewall rule is
+  needed – the server's messages come back over the client's own UDP flow.
+- A user account with a **UPN** (domain accounts have one, e.g. `max@hego.de`); accounts without one are identified
+  as `user@DNSDOMAIN` or `user@COMPUTER` – use those names in groups.
+- Clock within 10 minutes of the server. Sound output for the alarm sound of CRITICAL messages.
+- "Always visible in the task bar" works on Windows 11 (Windows 10 has no such setting).
+
+**Senders** (`mrsend.exe`)
+
+- Windows 10/11 or Windows Server 2016+, 64 bit; UDP 47800 to the server, clock within 10 minutes.
+- The account that runs `mrsend` needs its own `%LOCALAPPDATA%` (also LocalSystem, e.g. under MailRouter Executor:
+  `C:\Windows\System32\config\systemprofile\AppData\Local`). Each account on each computer is a sender of its own
+  and is approved once.
 
 ## Server installation
 
@@ -55,8 +98,9 @@ Requirements: Windows Server 2016 or newer (or Windows 10/11), 64 bit, an admini
    The script copies the program to `C:\Program Files\MessageRouter` (only administrators can change it – the
    service runs this file), creates the data folder `C:\ProgramData\MessageRouter` (access for Administrators and
    SYSTEM only) with `server.json`, `groups.json`, the server key (`server.key`, DPAPI for this machine) and the
-   database, installs the service **MessageRouter** (automatic start, restart after a crash), opens the UDP port in
-   the Windows firewall for this program, starts the service and prints port, fingerprint and the next steps.
+   database, installs the service **MessageRouter** (automatic start, restart after a crash), opens UDP 47800
+   (clients) and TCP 47843 (web admin) in the Windows firewall for this program, starts the service and prints port,
+   fingerprint, the web admin address and the next steps.
 3. Note the fingerprint – clients can pin it (see below). Later: `MessageRouterServer fingerprint`.
 
 | Option of `install-server.ps1` | Meaning |
@@ -83,9 +127,11 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\messagerouter.db` | registrations, sessions, history, delivery state (SQLite) |
 | `C:\ProgramData\MessageRouter\server.key` | private key of the server (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
+| `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
+| `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\server.log` | log (rotating) |
 
-`server.json` (changes need `service restart`):
+`server.json` (changes need a restart: web admin *Settings → Save and restart*, or `service restart`):
 
 ```jsonc
 {
@@ -97,7 +143,14 @@ there as administrator.
   "historyDays": 365,
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
-  "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 }
+  "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 },
+  "web": {
+    "port": 47843,             // web admin (HTTPS), 0 = off
+    "listen": "::",
+    "certificate": "",         // thumbprint of a certificate in LocalMachine\My – empty: self-signed
+    "names": [],               // extra DNS names for the self-signed certificate, e.g. ["messagerouter.hego.intra"]
+    "admins": ["BUILTIN\\Administrators"]   // Windows accounts / groups that may use the web admin
+  }
 }
 ```
 
@@ -105,6 +158,60 @@ there as administrator.
 several addresses in the clients' networks, set `listen` to the address the DNS name points to.
 
 Uninstall: `install-server.ps1 -Uninstall` (keeps the data folder) or `-Uninstall -RemoveData`.
+
+## Web admin
+
+The server has a web interface for everyday administration: **https://SERVER:47843/** (the address is shown at the
+end of `install-server.ps1` and in `server.log`).
+
+| Page | What you can do |
+|---|---|
+| Overview | waiting approvals, users and clients online, messages of the last 24 h, server key fingerprint, certificate |
+| Approvals | approve / reject / delete clients and senders (with key fingerprint, computer, Windows user, last address) |
+| Clients online | who is online on which computer since when, addresses, last report |
+| Messages | history; per message the text and the state of every recipient and client (received, confirmed, timeout) |
+| Send message | to UPNs and @groups, title, multi-line text, severity, display time – the sender appears as `web:DOMAIN\user` |
+| Groups | create, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
+| Access list | the computers that may use the web admin (see below) |
+| Settings | edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
+| Log | the end of `server.log`, optionally refreshing |
+
+**Who may use it – three checks:**
+
+1. **Access list** `C:\ProgramData\MessageRouter\access.txt`: only these computers get an answer at all – every
+   other address gets *access denied* before any logon. Entries are IP addresses, networks or DNS names (DNS names
+   are resolved every minute, so dynamic addresses work):
+
+   ```
+   enabled: yes
+   127.0.0.1                 # this server
+   ::1
+   192.168.10.0/24           # admin network
+   admin-pc.hego.intra       # admin PC (DNS name)
+   ```
+
+   **As delivered only the server itself** (`127.0.0.1`, `::1`) is allowed: add your admin PCs – in the file (applies
+   within seconds, no restart) or on the server's own browser under *Access list*. Saving in the web admin refuses a
+   list that would lock out your own address (*+ My address* adds it). `enabled: no` or an empty list = no
+   restriction. **Locked out?** Edit `access.txt` on the server.
+2. **Windows logon** (Kerberos / NTLM – no separate passwords). Browsers log on automatically when the server is in
+   the *Local intranet* zone, otherwise they ask for the Windows account.
+3. **Membership** in an account or group of `web.admins` in `server.json` (default: the local *Administrators* group
+   of the server). Example for an AD group: `"admins": ["HEGO\\MessageRouter-Admins"]`.
+
+Every change made in the web admin is written to `server.log` with the Windows account and the address.
+
+**Certificate:** without configuration the server creates a self-signed certificate (5 years, for the computer
+name, its FQDN, `messagerouter`, `localhost` and the names in `web.names`) – browsers warn once; compare the
+SHA-256 thumbprint shown on the overview page / in `server.log`. Better: a certificate from your PKI in
+`LocalMachine\My` (with private key, readable for the service account) and its thumbprint in `web.certificate`.
+
+**Kerberos with an alias name:** if admins open the web admin through a CNAME (e.g. `messagerouter.hego.intra`),
+Kerberos needs an SPN for it, otherwise the browser falls back to NTLM:
+`setspn -S HTTP/messagerouter.hego.intra SERVERNAME` (as domain admin).
+
+Protection against other websites: changes need a request header that other sites cannot send (no CORS), plus a
+strict Content-Security-Policy; the pages load nothing from the internet.
 
 ## DNS
 
@@ -129,9 +236,14 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
     "serverFingerprint": "",     // optional: pin the server key (MessageRouterServer fingerprint)
     "fontSize": 10,
     "centerCritical": true,      // CRITICAL in the middle of the screen
-    "pinTrayIcon": true          // keep the tray icon visible in the task bar (Windows 11)
+    "pinTrayIcon": true,         // keep the tray icon visible in the task bar (Windows 11)
+    "historyDays": 90,           // delete received messages older than this (0 = keep)
+    "historyKeep": 500           // and keep at most this many
   }
   ```
+- **Message history**: the tray menu *Message history* lists the received messages of the user. Messages older than
+  `historyDays` (default 90) are deleted automatically – at start and every hour; messages still open on the screen
+  are kept. `historyKeep` limits the number in addition.
 - **Data per user** in `%LOCALAPPDATA%\MessageRouter`: the client key (`client.key`, DPAPI for the user), the
   remembered server key, received messages (`history.json`), the alarm sound and `client.log`.
 - **Several clients on one computer** (several users, Remote Desktop / terminal servers): each one uses its own
@@ -163,6 +275,8 @@ use `start /wait` (cmd) or `Start-Process -Wait` (PowerShell); deployment tools 
 MessageRouter.exe --configure --server messagerouter.hego.intra --port 47800 --fingerprint "AB12 CD34 …"
 # only for the logged-on user: %LOCALAPPDATA%\MessageRouter\client.json
 MessageRouter.exe --configure --scope user --server messagerouter.hego.intra --port 47800
+# keep the message history for 30 days (0 = keep)
+MessageRouter.exe --configure --history-days 30
 
 # start automatically at logon – for the logged-on user (HKCU) / for all users (HKLM, as administrator)
 MessageRouter.exe --autostart on
@@ -186,7 +300,8 @@ filtered networks can add an inbound rule for the program per GPO.
 
 ## Approving clients and senders
 
-Every new client key and every new sender is **pending** until an administrator approves it on the server:
+Every new client key and every new sender is **pending** until an administrator approves it – in the
+[web admin](#web-admin) under *Approvals*, or on the server's command line:
 
 ```powershell
 .\MessageRouterServer.exe clients pending
@@ -207,13 +322,14 @@ pattern automatically (senders always need an administrator).
 
 ## Groups
 
-`C:\ProgramData\MessageRouter\groups.json` – changes apply immediately:
+Groups are edited in the [web admin](#web-admin) under *Groups*, or directly in
+`C:\ProgramData\MessageRouter\groups.json` – changes apply immediately either way:
 
 ```jsonc
 {
   "it": ["admin1@hego.de", "admin2@hego.de"],
   "all": ["*"],                           // patterns match the UPNs of approved clients
-  "vertrieb": ["*@vertrieb.hego.de"],
+  "sales": ["*@sales.hego.de"],
   "oncall": ["@it", "head-of-it@hego.de"] // groups may contain groups
 }
 ```
@@ -373,6 +489,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **No amplification** | The only unencrypted request (asking for the server key) must be padded to 128 bytes – larger than the answer. |
 | **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
+| **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |
 
 Known limits: no forward secrecy (the long-term keys protect all packets – keep `server.key` and the user profiles
 safe); the UPN is reported by the client and **confirmed by the administrator's approval**, not by Kerberos; trust
@@ -414,13 +531,18 @@ interface – registration, approval, sending to groups, delivery, retries, ackn
 
 | Symptom | Cause |
 |---|---|
-| tray: *Server … nicht erreichbar* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |
+| tray: *server … unreachable* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |
 | tray: *waiting for approval* | `MessageRouterServer clients pending` → `approve <ID>` |
 | tray: *Server key mismatch* | the server was set up anew (new key) – or someone else answers. If expected: client `--reset-server-key` or set `serverFingerprint` |
 | `mrsend` exit 3 | sender not approved yet (ID in the output) |
 | `mrsend` exit 2, *clock differs* in `server.log` | clocks differ by more than 10 minutes |
-| message stays *offen* (`show`) | the user is not online – it is delivered when they log on (within `offlineQueueHours`) |
+| message stays *open* (`show`) | the user is not online – it is delivered when they log on (within `offlineQueueHours`) |
 | message arrives late | the client was just approved or came online – it reports every 25 s |
 | no sound for CRITICAL | sound muted on the PC, or the file cannot be played (`client.log`) |
+| web admin: *Access denied: … is not in the access list* | add the address shown in the message to `access.txt` on the server |
+| web admin: *… is not allowed to use the web admin* | the account is not in `web.admins` (default: local Administrators of the server) |
+| web admin asks for a password | server not in the browser's *Local intranet* zone, or an alias name without SPN (see [Web admin](#web-admin)) |
+| web admin: certificate warning | self-signed certificate – compare the thumbprint, or configure a PKI certificate (`web.certificate`) |
+| web admin not reachable | TCP 47843 blocked, or the web admin could not start (`server.log`, e.g. port in use) |
 
 Logs: server `C:\ProgramData\MessageRouter\server.log`, client `%LOCALAPPDATA%\MessageRouter\client.log`.

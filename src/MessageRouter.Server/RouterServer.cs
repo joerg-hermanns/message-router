@@ -28,6 +28,7 @@ public sealed class RouterServer : IDisposable
 
     public int Port => ((IPEndPoint?)_socket?.LocalEndPoint)?.Port ?? _cfg.Port;
     public Groups Groups => _groups;
+    public SoundStore Sound => _sound;
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
     {
@@ -354,7 +355,15 @@ public sealed class RouterServer : IDisposable
         Answer(c, new SoundChunkMsg { Hash = hash, Offset = offset, Total = data.Length, Data = data.AsSpan(offset, len).ToArray() });
     }
 
-    private SendResultMsg OnSend(Ctx c, SendMsg m)
+    private SendResultMsg OnSend(Ctx c, SendMsg m) => Submit(c.KeyHex, c.Reg.Identity, m);
+
+    /// <summary>Send from the web admin (sender = the Windows account logged on to the web admin).</summary>
+    public SendResultMsg SendFromWeb(string account, SendMsg m)
+    {
+        lock (_gate) return Submit("web", $"web:{account}", m);
+    }
+
+    private SendResultMsg Submit(string senderKey, string senderName, SendMsg m)
     {
         var text = (m.Text ?? "").Replace("\r\n", "\n");
         var title = Clean(m.Title, Protocol.MaxTitleLength);
@@ -376,13 +385,13 @@ public sealed class RouterServer : IDisposable
 
         var now = Protocol.Now;
         var expires = now + (_cfg.OfflineQueueHours > 0 ? _cfg.OfflineQueueHours * 3600_000L : 120_000L);
-        var row = new MessageRow(Protocol.NewId()[..16], now, c.KeyHex, c.Reg.Identity, Clean(m.FromLabel, 100) is { Length: > 0 } fl ? fl : null,
+        var row = new MessageRow(Protocol.NewId()[..16], now, senderKey, senderName, Clean(m.FromLabel, 100) is { Length: > 0 } fl ? fl : null,
                                  string.Join(", ", m.To.Select(t => Clean(t, 300))), title.Length > 0 ? title : null, text, format, m.Severity,
                                  m.TimeoutSeconds, expires);
         _db.InsertMessage(row, res.Users);
         var online = _db.OnlineSessions().Where(s => res.Users.Contains(s.Upn)).ToList();
         var unknown = res.Users.Where(u => !known.Contains(u, StringComparer.OrdinalIgnoreCase)).ToList();
-        _log.Info($"Message {row.Id} from {c.Reg.Identity} ({m.Severity.Upper()}) to {row.Targets} → {res.Users.Count} user(s), " +
+        _log.Info($"Message {row.Id} from {senderName} ({m.Severity.Upper()}) to {row.Targets} → {res.Users.Count} user(s), " +
                   $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
         _wake.Release();
         return new SendResultMsg { Ok = true, MsgId = row.Id, Recipients = res.Users.ToList(), UnknownUsers = unknown, OnlineClients = online.Count };

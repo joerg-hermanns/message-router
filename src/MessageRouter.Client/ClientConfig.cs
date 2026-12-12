@@ -18,6 +18,8 @@ public sealed class ClientConfig
     /// <summary>Keep the tray icon visible in the taskbar (Windows 11).</summary>
     public bool PinTrayIcon { get; init; } = true;
     public int HistoryKeep { get; init; } = 500;
+    /// <summary>Delete received messages older than this many days (0 = keep, only <see cref="HistoryKeep"/> limits).</summary>
+    public int HistoryDays { get; init; } = 90;
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
 
     public string KeyFile => Path.Combine(DataDir, "client.key");
@@ -61,6 +63,7 @@ public sealed class ClientConfig
             CenterCritical = o.Bool("centerCritical", true),
             PinTrayIcon = o.Bool("pinTrayIcon", true),
             HistoryKeep = Math.Clamp(o.Int("historyKeep", 500), 10, 10000),
+            HistoryDays = Math.Clamp(o.Int("historyDays", 90), 0, 3650),
             LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
         };
     }

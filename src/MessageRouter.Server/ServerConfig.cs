@@ -18,6 +18,15 @@ public sealed class ServerConfig
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
     public int LogMaxSizeMb { get; init; } = 5;
     public int LogKeep { get; init; } = 5;
+    /// <summary>Web admin: HTTPS port (0 = off), listen address, certificate thumbprint (empty = self-signed), allowed accounts/groups.</summary>
+    public int WebPort { get; init; } = DefaultWebPort;
+    public IPAddress WebListen { get; init; } = IPAddress.IPv6Any;
+    public string? WebCertificate { get; init; }
+    public List<string> WebAdmins { get; init; } = [DefaultWebAdmin];
+    public List<string> WebNames { get; init; } = [];
+
+    public const int DefaultWebPort = 47843;
+    public const string DefaultWebAdmin = @"BUILTIN\Administrators";
 
     public string ConfigFile => Path.Combine(DataDir, "server.json");
     public string GroupsFile => Path.Combine(DataDir, "groups.json");
@@ -25,6 +34,8 @@ public sealed class ServerConfig
     public string DbFile => Path.Combine(DataDir, "messagerouter.db");
     public string SoundDir => Path.Combine(DataDir, "sound");
     public string LogFile => Path.Combine(DataDir, "server.log");
+    public string AccessFile => Path.Combine(DataDir, "access.txt");
+    public string WebCertFile => Path.Combine(DataDir, "web-cert.bin");
 
     public static string DefaultDataDir =>
         Environment.GetEnvironmentVariable("MR_DATA") is { Length: > 0 } d ? d
@@ -37,6 +48,10 @@ public sealed class ServerConfig
         var listenStr = o.Str("listen", "::")!;
         if (!IPAddress.TryParse(listenStr, out var listen)) throw new InvalidDataException($"server.json: listen '{listenStr}' is not an IP address");
         var log = o["logging"] as JsonObject ?? new JsonObject();
+        var web = o["web"] as JsonObject ?? new JsonObject();
+        var webListenStr = web.Str("listen", "::")!;
+        if (!IPAddress.TryParse(webListenStr, out var webListen)) throw new InvalidDataException($"server.json: web.listen '{webListenStr}' is not an IP address");
+        var webAdmins = web.ContainsKey("admins") ? web.StrList("admins") : [DefaultWebAdmin];
         var levelStr = log.Str("level", "INFO")!.ToUpperInvariant();
         var level = levelStr switch
         {
@@ -59,7 +74,14 @@ public sealed class ServerConfig
             LogLevel = level,
             LogMaxSizeMb = Math.Max(0, log.Int("maxSizeMb", 5)),
             LogKeep = Math.Max(0, log.Int("keep", 5)),
+            WebPort = web.Int("port", DefaultWebPort),
+            WebListen = webListen,
+            WebCertificate = web.Str("certificate") is { Length: > 0 } wc ? wc.Replace(" ", "").ToUpperInvariant() : null,
+            WebAdmins = webAdmins,
+            WebNames = web.StrList("names"),
         };
+        if (cfg.WebPort is < 0 or > 65535) throw new InvalidDataException("server.json: web.port must be between 0 (off) and 65535");
+
         if (cfg.Port is < 1 or > 65535) throw new InvalidDataException("server.json: port must be between 1 and 65535");
         if (cfg.OfflineAfterSeconds <= 0) cfg = cfg.With(offlineAfter: cfg.HeartbeatSeconds * 3 + 15);
         return cfg;
@@ -70,6 +92,7 @@ public sealed class ServerConfig
         DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
         OfflineQueueHours = OfflineQueueHours, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
         LogLevel = LogLevel, LogMaxSizeMb = LogMaxSizeMb, LogKeep = LogKeep,
+        WebPort = WebPort, WebListen = WebListen, WebCertificate = WebCertificate, WebAdmins = WebAdmins, WebNames = WebNames,
     };
 
     public const string DefaultConfigJson = """
@@ -83,7 +106,14 @@ public sealed class ServerConfig
           "historyDays": 365,             // messages older than this are deleted from the history
           "maxTextLength": 8000,          // longest message text in characters
           "autoApprove": [],              // UPN patterns of clients approved without admin, e.g. ["*@hego.de"] – empty: every client needs "approve"
-          "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 }
+          "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 },
+          "web": {                        // web admin (HTTPS) – who may connect from where: access.txt in the data folder
+            "port": 47843,                // TCP port, 0 = web admin off
+            "listen": "::",
+            "certificate": "",            // thumbprint of a certificate in LocalMachine\\My; empty = self-signed (created automatically)
+            "names": [],                  // extra DNS names for the self-signed certificate, e.g. ["messagerouter.hego.intra"]
+            "admins": ["BUILTIN\\Administrators"]   // Windows accounts / groups allowed to use the web admin
+          }
         }
         """;
 

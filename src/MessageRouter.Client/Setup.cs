@@ -8,7 +8,7 @@ namespace MessageRouter.Client;
 
 /// <summary>
 /// Command line setup for software distribution – never shows a window, result via exit code and console output:
-///   MessageRouter.exe --configure --server NAME [--port N] [--fingerprint FP] [--scope machine|user]
+///   MessageRouter.exe --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--scope machine|user]
 ///   MessageRouter.exe --autostart on|off [--all-users]
 /// Both can be combined in one call. Returns null when the arguments contain no setup command (normal start).
 /// </summary>
@@ -21,11 +21,12 @@ internal static class Setup
     public const string Help = """
         MessageRouter.exe – command line setup (no window, result in exit code: 0 ok, 1 usage error, 2 failed)
 
-          --configure --server NAME [--port N] [--fingerprint FP] [--scope machine|user]
+          --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--scope machine|user]
               Set the server. --scope machine (default): MessageRouter.json next to the EXE – applies to all users,
               needs write access to the program folder (software deployment / administrator).
               --scope user: %LOCALAPPDATA%\MessageRouter\client.json of the logged-on user.
               --fingerprint none removes a configured fingerprint.
+              --history-days N: delete received messages after N days (default 90, 0 = keep).
           --autostart on|off [--all-users]
               Start automatically at logon for the logged-on user (HKCU\...\Run).
               --all-users: for all users of the computer (HKLM\...\Run, as administrator).
@@ -55,9 +56,10 @@ internal static class Setup
         var server = Arg(args, "--server");
         var port = Arg(args, "--port");
         var fp = Arg(args, "--fingerprint");
+        var days = Arg(args, "--history-days");
         var scope = (Arg(args, "--scope") ?? "machine").ToLowerInvariant();
         if (scope is not ("machine" or "user")) throw new UsageException("--scope: machine or user");
-        if (server is null && port is null && fp is null) throw new UsageException("--configure: specify --server, --port or --fingerprint");
+        if (server is null && port is null && fp is null && days is null) throw new UsageException("--configure: specify --server, --port, --fingerprint or --history-days");
 
         var values = new Dictionary<string, JsonNode?>();
         if (server != null)
@@ -75,6 +77,12 @@ internal static class Setup
         {
             try { values["serverFingerprint"] = fp.Trim() is "" or "none" or "-" ? null : JsonConfig.CheckFingerprint(fp); }
             catch (FormatException ex) { throw new UsageException(ex.Message); }
+        }
+
+        if (days != null)
+        {
+            if (!int.TryParse(days, out var d) || d is < 0 or > 3650) throw new UsageException("--history-days: 0–3650 (0 = keep)");
+            values["historyDays"] = d;
         }
 
         var dataDir = Path.GetFullPath(Arg(args, "--data") ?? ClientConfig.DefaultDataDir);

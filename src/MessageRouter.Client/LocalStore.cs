@@ -40,6 +40,25 @@ public sealed class LocalStore
         _cfg = cfg;
         _history = Read(cfg.HistoryFile, StoreJson.Default.ListHistoryEntry) ?? [];
         _outbox = Read(cfg.OutboxFile, StoreJson.Default.ListOutboxEntry) ?? [];
+        Prune();
+    }
+
+    /// <summary>
+    /// Deletes messages older than historyDays (by arrival). Messages still open on screen are kept.
+    /// Returns the number of deleted messages.
+    /// </summary>
+    public int Prune()
+    {
+        if (_cfg.HistoryDays <= 0) return 0;
+        long cutoff = Protocol.Now - _cfg.HistoryDays * 86_400_000L;
+        int n;
+        lock (_lock)
+        {
+            n = _history.RemoveAll(h => h.State != "open" && h.ReceivedAt < cutoff);
+            if (n > 0) SaveHistory();
+        }
+        if (n > 0) Changed?.Invoke();
+        return n;
     }
 
     public event Action? Changed;
