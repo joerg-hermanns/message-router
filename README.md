@@ -128,7 +128,8 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
     "port": 47800,
     "serverFingerprint": "",     // optional: pin the server key (MessageRouterServer fingerprint)
     "fontSize": 10,
-    "centerCritical": true       // CRITICAL in the middle of the screen
+    "centerCritical": true,      // CRITICAL in the middle of the screen
+    "pinTrayIcon": true          // keep the tray icon visible in the task bar (Windows 11)
   }
   ```
 - **Data per user** in `%LOCALAPPDATA%\MessageRouter`: the client key (`client.key`, DPAPI for the user), the
@@ -136,7 +137,11 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 - **Several clients on one computer** (several users, Remote Desktop / terminal servers): each one uses its own
   dynamic UDP port and tells the server about it together with all its IP addresses. The server sends to every
   address and ignores errors; duplicates are discarded by the client.
-- **Autostart**: tray menu → *Mit Windows starten* (an entry in the user's `Run` key) – or a logon script / GPO.
+- **Autostart**: tray menu → *Mit Windows starten* (an entry in the user's `Run` key), the command line (below) – or a
+  logon script / GPO.
+- **Always visible**: on Windows 11 the client switches its tray icon to "always show in the task bar" at every start
+  (`IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`), so it does not disappear in the `^` overflow.
+  Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
 - **Tray menu**: status, *Nachrichtenverlauf* (all received messages), *Info* (UPN, port, addresses, key
   fingerprints), *Neu verbinden*, *Beenden*.
 - **Pop-up**: subject in the title bar; sender, time, severity icon (LOW blue *i*, MEDIUM yellow *!*, HIGH orange
@@ -144,8 +149,35 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   Display time 0 = stays until the user confirms. Closing with × counts as confirming. Confirming on one computer
   closes the same message on the user's other computers. HIGH and CRITICAL take the focus and flash in the task bar;
   CRITICAL plays the alarm sound in a loop (*Ton aus* stops it).
-- Command line: `--server NAME[:PORT]`, `--config FILE`, `--data FOLDER`, `--reset-server-key` (forget the
+- Command line: `--server NAME[:PORT]`, `--port N`, `--config FILE`, `--data FOLDER`, `--reset-server-key` (forget the
   remembered server key after the server was set up anew).
+
+### Setup from the command line (software distribution)
+
+These calls show no window, write their result to the console and end with exit code 0 (ok), 1 (wrong call) or
+2 (error, e.g. no write access). `MessageRouter.exe` is a Windows program: cmd and PowerShell do not wait for it –
+use `start /wait` (cmd) or `Start-Process -Wait` (PowerShell); deployment tools wait anyway.
+
+```powershell
+# server for all users of the computer: writes MessageRouter.json next to the EXE (needs write access there)
+MessageRouter.exe --configure --server messagerouter.hego.intra --port 47800 --fingerprint "AB12 CD34 …"
+# only for the logged-on user: %LOCALAPPDATA%\MessageRouter\client.json
+MessageRouter.exe --configure --scope user --server messagerouter.hego.intra --port 47800
+
+# start automatically at logon – for the logged-on user (HKCU) / for all users (HKLM, as administrator)
+MessageRouter.exe --autostart on
+MessageRouter.exe --autostart on --all-users
+MessageRouter.exe --autostart off  [--all-users]
+
+# both in one call, waiting for the result
+Start-Process "C:\Program Files\MessageRouter\MessageRouter.exe" -Wait -ArgumentList '--configure --server messagerouter.hego.intra --port 47800 --autostart on --all-users'
+```
+
+`--fingerprint` is optional (without it the client trusts the server key on first contact and remembers it);
+`--fingerprint none` removes it. Values not given are kept. `--autostart` registers the path of the EXE that is called
+– call it from where the client stays. A running client uses new settings after its next start. Software
+distribution usually runs as SYSTEM: use `--scope machine` (default) and `--all-users` there – `--scope user` and
+`--autostart on` without `--all-users` act on the account that runs the call.
 
 **Firewall on the clients:** the client sends a heartbeat to the server every 25 seconds. Windows' firewall keeps the
 answer path for this UDP flow open, so messages from the server get through **without an inbound rule** and without
@@ -214,7 +246,12 @@ mrsend status 8d3c32d3cfa13f1f                     # state per recipient and cli
 `--message-file` takes `{"to": ["@it"], "title": "…", "text": "Zeile 1\nZeile 2", "severity": "HIGH", "timeout": 0,
 "from": "…", "format": "plain|markup", "wait": 30, "waitConfirm": false}`.
 
-Settings can be put into `mrsend.json` next to `mrsend.exe` (`server`, `port`, `serverFingerprint`, `name`, `dataDir`).
+Settings can be put into `mrsend.json` next to `mrsend.exe` (`server`, `port`, `serverFingerprint`, `name`, `dataDir`),
+also from the command line (for software distribution; values not given are kept, `--fingerprint none` removes it):
+
+```powershell
+mrsend configure --server messagerouter.hego.intra --port 47800 [--fingerprint "AB12 CD34 …"] [--name mailrouter-executor]
+```
 The sender key lives in `%LOCALAPPDATA%\MessageRouter\sender` of the account that runs it (DPAPI for that account).
 
 **First run:** `mrsend` creates its key, registers and exits with code **3** ("wartet auf Bestätigung … approve
@@ -238,8 +275,8 @@ Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTe
 mail text → message (multi-line, unchanged), or a text of your own from the rule – most simply the **Message**
 field of the rule's executor action.
 
-1. Copy `mrsend.exe` and `mrsend.json` to `C:\Program Files\MessageRouter` on the executor machine and set
-   `server` (and a `name`, e.g. `mailrouter-executor`) in `mrsend.json`.
+1. Copy `mrsend.exe` to `C:\Program Files\MessageRouter` on the executor machine and set the server (as administrator):
+   `mrsend configure --server messagerouter.hego.intra --port 47800 --name mailrouter-executor`.
 2. Copy `send-popup.ps1` to the executor's `scripts` folder (`C:\ProgramData\MailRouterExecutor\scripts`).
 3. In the executor's `config.yaml`:
 

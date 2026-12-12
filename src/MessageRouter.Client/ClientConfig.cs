@@ -15,6 +15,8 @@ public sealed class ClientConfig
     public string? ServerFingerprint { get; init; }
     public float FontSize { get; init; } = 10f;
     public bool CenterCritical { get; init; } = true;
+    /// <summary>Keep the tray icon visible in the taskbar (Windows 11).</summary>
+    public bool PinTrayIcon { get; init; } = true;
     public int HistoryKeep { get; init; } = 500;
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
 
@@ -47,6 +49,7 @@ public sealed class ClientConfig
         if (Arg("--config") is { } extra) layers.Add(JsonConfig.Load(extra) ?? throw new FileNotFoundException(extra));
         var o = JsonConfig.Merge([.. layers]);
         if (Arg("--server") is { } srv) o["server"] = srv;
+        if (Arg("--port") is { } prt) o["port"] = prt;
 
         return new ClientConfig
         {
@@ -56,6 +59,7 @@ public sealed class ClientConfig
             ServerFingerprint = o.Str("serverFingerprint"),
             FontSize = Math.Clamp(o.Int("fontSize", 10), 7, 24),
             CenterCritical = o.Bool("centerCritical", true),
+            PinTrayIcon = o.Bool("pinTrayIcon", true),
             HistoryKeep = Math.Clamp(o.Int("historyKeep", 500), 10, 10000),
             LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
         };

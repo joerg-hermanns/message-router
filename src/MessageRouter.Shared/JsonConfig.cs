@@ -59,4 +59,33 @@ public static class JsonConfig
         if (v is JsonArray arr) return arr.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToList();
         return [v.ToString()];
     }
+
+    /// <summary>
+    /// Sets single keys in a JSON configuration file and keeps all other keys (comments are not kept).
+    /// A null value removes the key. Creates the file and its folder if needed.
+    /// </summary>
+    public static void Update(string path, IReadOnlyDictionary<string, JsonNode?> values)
+    {
+        var o = Load(path) ?? new JsonObject();
+        foreach (var (k, v) in values)
+        {
+            if (v is null) o.Remove(k);
+            else o[k] = v.DeepClone();
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = path + ".tmp";
+        using (var fs = File.Create(tmp))
+        using (var w = new Utf8JsonWriter(fs, new JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            o.WriteTo(w);
+        File.Move(tmp, path, true);
+    }
+
+    /// <summary>Checks a server fingerprint given on the command line: 64 hex digits, separators allowed.</summary>
+    public static string CheckFingerprint(string fp)
+    {
+        var n = Fingerprint.Normalize(fp);
+        if (n.Length != 64 || fp.Any(c => !Uri.IsHexDigit(c) && c is not (' ' or ':' or '-')))
+            throw new FormatException($"Fingerprint ungültig: '{fp}' – erwartet werden 64 Hex-Ziffern (MessageRouterServer fingerprint).");
+        return fp.Trim();
+    }
 }

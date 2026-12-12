@@ -28,6 +28,9 @@ internal static class Sender
         mrsend status <Nachrichten-ID>       Zustellstatus je Empfänger und Client
         mrsend register                      beim Server registrieren (danach dort: MessageRouterServer approve <ID>)
         mrsend info                          Identität, Schlüssel, Server
+        mrsend configure --server NAME [--port N] [--fingerprint FP] [--name SENDERNAME]
+                                             Einstellungen in mrsend.json neben der EXE schreiben (für Softwareverteilung;
+                                             braucht Schreibrecht auf den Programmordner). --fingerprint none entfernt ihn.
 
         Allgemein: --server NAME[:PORT]  --port N  --fingerprint FP  --name SENDERNAME  --data ORDNER  --quiet
         --timeout 0 = anzeigen, bis der Benutzer bestätigt. Text: **fett** *kursiv* __unterstrichen__ # Überschrift - Liste [red]…[/red]
@@ -45,6 +48,7 @@ internal static class Sender
         _quiet = a.Flag("--quiet");
         try
         {
+            if (a.Command == "configure") return Configure(a);
             var cfg = Config(a);
             Directory.CreateDirectory(cfg.DataDir);
             using var key = KeyPair.LoadOrCreate(Path.Combine(cfg.DataDir, "sender.key"), DataProtectionScope.CurrentUser, out bool created);
@@ -228,6 +232,47 @@ internal static class Sender
     private static void Info(string s) { if (!_quiet) Console.WriteLine(s); }
 
     // ------------------------------------------------------------------------------------------ config
+    private static int Configure(Args a)
+    {
+        var values = new Dictionary<string, JsonNode?>();
+        if (a.Value("--server") is { } server)
+        {
+            if (string.IsNullOrWhiteSpace(server)) throw new UsageException("--server: Name fehlt");
+            Net.SplitHostPort(server.Trim(), Protocol.DefaultPort);
+            values["server"] = server.Trim();
+        }
+        if (a.Value("--port") is { } port)
+        {
+            if (!int.TryParse(port, out var p) || p is < 1 or > 65535) throw new UsageException("--port: 1–65535");
+            values["port"] = p;
+        }
+        if (a.Value("--fingerprint") is { } fp)
+        {
+            try { values["serverFingerprint"] = fp.Trim() is "" or "none" or "-" ? null : JsonConfig.CheckFingerprint(fp); }
+            catch (FormatException ex) { throw new UsageException(ex.Message); }
+        }
+        if (a.Value("--name") is { } name) values["name"] = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        if (a.Value("--data") is { } data) values["dataDir"] = string.IsNullOrWhiteSpace(data) ? null : data.Trim();
+        if (values.Count == 0) throw new UsageException("configure: --server, --port, --fingerprint, --name oder --data angeben");
+
+        var file = Path.Combine(AppContext.BaseDirectory, "mrsend.json");
+        try { JsonConfig.Update(file, values); }
+        catch (UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Fehler: keine Schreibrechte auf {file} – als Administrator ausführen.");
+            return ExitError;
+        }
+        Info($"Konfiguration geschrieben: {file}");
+        foreach (var (k, v) in values) Info($"  {k} = {(v is null ? "(entfernt)" : v.ToJsonString())}");
+        if (values.ContainsKey("server"))
+        {
+            // the remembered key belongs to the old server
+            var pin = Path.Combine(Config(new Args([])).DataDir, "server.pin");
+            if (File.Exists(pin)) { File.Delete(pin); Info($"  gemerkter Server-Schlüssel gelöscht ({pin})"); }
+        }
+        return ExitOk;
+    }
+
     private sealed record SenderConfig(string Server, int Port, string? Fingerprint, string Name, string DataDir);
 
     private static SenderConfig Config(Args a)

@@ -8,6 +8,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (Setup.IsSetup(args)) return Setup.Run(args);
         ApplicationConfiguration.Initialize();
         ClientConfig cfg;
         try { cfg = ClientConfig.Load(args); }

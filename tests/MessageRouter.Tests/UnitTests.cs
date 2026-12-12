@@ -121,3 +121,36 @@ public class GroupTests
         Assert.Equal(2, g.Resolve(["a@hego.de; b@hego.de"], known).Users.Count);
     }
 }
+
+public class ConfigFileTests
+{
+    [Fact]
+    public void UpdateKeepsOtherKeysAndRemovesNull()
+    {
+        var f = Path.Combine(Path.GetTempPath(), $"mr-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(f, "{ // comment\n \"fontSize\": 12, \"serverFingerprint\": \"x\" }");
+            JsonConfig.Update(f, new Dictionary<string, System.Text.Json.Nodes.JsonNode?>
+            {
+                ["server"] = "messagerouter.hego.intra", ["port"] = 47801, ["serverFingerprint"] = null,
+            });
+            var o = JsonConfig.Load(f)!;
+            Assert.Equal(12, o.Int("fontSize", 0));
+            Assert.Equal("messagerouter.hego.intra", o.Str("server"));
+            Assert.Equal(47801, o.Int("port", 0));
+            Assert.False(o.ContainsKey("serverFingerprint"));
+        }
+        finally { File.Delete(f); }
+    }
+
+    [Fact]
+    public void FingerprintCheck()
+    {
+        var fp = string.Join(" ", Enumerable.Repeat("AB12", 16));
+        Assert.Equal(fp, JsonConfig.CheckFingerprint(" " + fp + " "));
+        Assert.Equal(fp.Replace(' ', ':'), JsonConfig.CheckFingerprint(fp.Replace(' ', ':')));
+        Assert.Throws<FormatException>(() => JsonConfig.CheckFingerprint("AB12"));
+        Assert.Throws<FormatException>(() => JsonConfig.CheckFingerprint(fp.Replace("AB12 AB12", "AB12 XY12")));
+    }
+}
