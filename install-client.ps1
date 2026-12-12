@@ -29,23 +29,6 @@ $ErrorActionPreference = 'Stop'
 
 function Write-Step([string]$Text) { Write-Host "-> $Text" }
 
-# started by double-click (Explorer -> cmd -> PowerShell)? Then keep the window open at the end.
-# Never wait in a software deployment.
-function Test-DoubleClick {
-    try {
-        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
-        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($me.ParentProcessId)"
-        if ($parent.Name -ieq 'explorer.exe') { return $true }
-        if ($parent.Name -ine 'cmd.exe') { return $false }
-        $grand = Get-CimInstance Win32_Process -Filter "ProcessId=$($parent.ParentProcessId)"
-        return $grand.Name -ieq 'explorer.exe'
-    } catch { return $false }
-}
-function Exit-Installer([int]$Code) {
-    if (Test-DoubleClick) { Read-Host 'Press Enter to close' | Out-Null }
-    exit $Code
-}
-
 function Invoke-Client([string]$Exe, [string[]]$Arguments) {
     # MessageRouter.exe is a Windows program: Start-Process -Wait waits for it and yields the exit code
     $quoted = $Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
@@ -87,7 +70,7 @@ try {
             Remove-Item -Recurse -Force $installDir
         }
         Write-Host "Message Router client removed. User data kept in $env:LOCALAPPDATA\MessageRouter."
-        Exit-Installer 0
+        exit 0
     }
 
     $server = [string]$cfg.server
@@ -142,9 +125,9 @@ try {
     }
     $version = (Get-Item $target).VersionInfo.FileVersion
     Write-Host "Message Router client $version installed for $env:USERDOMAIN\$env:USERNAME in $installDir."
-    Exit-Installer 0
+    exit 0
 }
 catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Exit-Installer 1
+    exit 1
 }

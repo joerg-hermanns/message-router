@@ -353,7 +353,7 @@ What it does, every time:
 4. switches the autostart at logon on or off (`HKCU\…\Run`, pointing to the installed EXE),
 5. starts the client.
 
-Exit code 0 = ok, 1 = error (message in the console). Started by double-click, the window stays open at the end.
+Exit code 0 = ok, 1 = error (message in the console). It never waits for input – it runs unattended.
 Remove: `install-client.cmd -Uninstall` (ends the client, removes autostart and program folder; the user data in
 `%LOCALAPPDATA%\MessageRouter` stays). AppLocker / Software Restriction Policies must allow programs from
 `installDir` – otherwise install as administrator to `C:\Program Files` (see above).
