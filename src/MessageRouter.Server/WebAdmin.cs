@@ -482,6 +482,33 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- settings
+        // inactive clients: how many days without contact before a client is deleted (applies without a restart)
+        api.MapGet("/settings/inactive", (int? days) =>
+        {
+            int d = Math.Clamp(days ?? _h.Server.InactiveClientDays, 0, 3650);
+            var list = d > 0 ? db.InactiveClients(Protocol.Now - d * 86400_000L) : [];
+            return Ok(new
+            {
+                days = _h.Server.InactiveClientDays,
+                checkedDays = d,
+                candidates = list.Select(r => new { r.ShortId, r.Identity, r.Machine, r.Status, lastSeen = r.LastSeen ?? r.CreatedAt }),
+            });
+        });
+
+        api.MapPut("/settings/inactive", (HttpContext ctx, InactiveRequest req) =>
+        {
+            if (req.Days is not int d || d < 0 || d > 3650) return Bad("Days: 0 (never) to 3650.");
+            var text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson;
+            var updated = ServerConfig.SetTopLevel(text, "inactiveClientDays", d.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Backup(_cfg.ConfigFile);
+            WriteAtomic(_cfg.ConfigFile, updated);
+            _h.Server.InactiveClientDays = d;
+            Audit(ctx, $"set inactiveClientDays = {d}");
+            int deleted = 0;
+            lock (_h.Server.Gate) deleted = _h.Server.DeleteInactiveClients(Protocol.Now);
+            return Ok(new { ok = true, deleted });
+        });
+
         api.MapGet("/config", () => Ok(new { text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson, path = _cfg.ConfigFile }));
 
         api.MapPut("/config", (HttpContext ctx, ConfigRequest req) =>
@@ -502,6 +529,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             Backup(_cfg.ConfigFile);
             WriteAtomic(_cfg.ConfigFile, text);
             SetAdmins(test.WebAdmins);   // applies at once, the rest after the restart
+            _h.Server.InactiveClientDays = test.InactiveClientDays;
             Audit(ctx, "saved server.json" + (req.Apply ? " and restarted the server" : ""));
             if (req.Apply) RestartSoon();
             return Ok(new { ok = true, restarting = req.Apply, webPort = test.WebPort });
@@ -822,6 +850,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public List<string>? Who { get; set; }
         public List<string>? Groups { get; set; }
     }
+
+    public sealed class InactiveRequest { public int? Days { get; set; } }
 
     public sealed class SendRightsRequest { public List<SendRuleDto>? Rules { get; set; } }
 

@@ -17,6 +17,8 @@ public sealed class ServerConfig
     /// counts as "timeout" in the delivery state (a later confirmation still counts). 0 = wait until the message expires.
     /// </summary>
     public int ConfirmTimeoutHours { get; init; } = 8;
+    /// <summary>Clients (registrations) that have not contacted the server for this many days are deleted (0 = never).</summary>
+    public int InactiveClientDays { get; init; } = 90;
     public int HistoryDays { get; init; } = 365;
     public int MaxTextLength { get; init; } = Protocol.MaxTextLength;
     public List<string> AutoApprove { get; init; } = [];
@@ -77,6 +79,7 @@ public sealed class ServerConfig
             OfflineAfterSeconds = o.Int("offlineAfterSeconds", 0),
             OfflineQueueHours = Math.Max(0, o.Int("offlineQueueHours", 24)),
             ConfirmTimeoutHours = Math.Clamp(o.Int("confirmTimeoutHours", 8), 0, 24 * 30),
+            InactiveClientDays = Math.Clamp(o.Int("inactiveClientDays", 90), 0, 3650),
             HistoryDays = Math.Max(1, o.Int("historyDays", 365)),
             MaxTextLength = Math.Clamp(o.Int("maxTextLength", Protocol.MaxTextLength), 100, 30000),
             AutoApprove = o.StrList("autoApprove"),
@@ -100,7 +103,7 @@ public sealed class ServerConfig
     private ServerConfig With(int offlineAfter) => new()
     {
         DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
-        OfflineQueueHours = OfflineQueueHours, ConfirmTimeoutHours = ConfirmTimeoutHours, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
+        OfflineQueueHours = OfflineQueueHours, ConfirmTimeoutHours = ConfirmTimeoutHours, InactiveClientDays = InactiveClientDays, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
         LogLevel = LogLevel, LogMaxSizeMb = LogMaxSizeMb, LogKeep = LogKeep,
         WebPort = WebPort, WebListen = WebListen, WebCertificate = WebCertificate, WebAdmins = WebAdmins, WebNames = WebNames, ManageFirewall = ManageFirewall,
     };
@@ -140,6 +143,7 @@ public sealed class ServerConfig
           "heartbeatSeconds": 25,         // clients report every N seconds (keeps firewall state for the answers alive)
           "offlineAfterSeconds": 0,       // 0 = 3 × heartbeat + 15 s without report → client offline
           "offlineQueueHours": 24,        // messages for users that are offline are kept this long and delivered when they come online (0 = only online users)
+          "inactiveClientDays": 90,       // clients that have not reported for this many days are deleted (must register again; 0 = never)
           "confirmTimeoutHours": 8,       // display time 0 (until confirmed): not confirmed after this many hours = "timeout" in the delivery state (0 = never)
           "historyDays": 365,             // messages older than this are deleted from the history
           "maxTextLength": 8000,          // longest message text in characters

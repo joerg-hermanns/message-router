@@ -22,6 +22,8 @@ public sealed class RouterServer : IDisposable
     private readonly ConcurrentDictionary<string, byte[]> _packetKeys = new();
     private readonly Dictionary<string, (byte[] Packet, long Expires)> _answers = new();
     private readonly object _gate = new();
+    /// <summary>Lock of the server state – the web admin takes it for changes that run outside the packet loop.</summary>
+    internal object Gate => _gate;
     private readonly SemaphoreSlim _wake = new(0);
     private Socket? _socket;
     private long _lastHousekeeping, _lastCleanup;
@@ -31,6 +33,8 @@ public sealed class RouterServer : IDisposable
     public SendRights SendRights => _rights;
     private readonly SendRights _rights;
     private (long At, List<string> Upns) _known = (0, []);
+    /// <summary>inactiveClientDays – changed by the web admin without a restart.</summary>
+    public int InactiveClientDays { get; set; }
     public SoundStore Sound => _sound;
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
@@ -41,6 +45,7 @@ public sealed class RouterServer : IDisposable
         _log = log;
         _groups = new Groups(cfg.GroupsFile);
         _rights = new SendRights(cfg.SendRightsFile, _groups);
+        InactiveClientDays = cfg.InactiveClientDays;
         _sound = new SoundStore(cfg.SoundDir);
     }
 
@@ -501,6 +506,7 @@ public sealed class RouterServer : IDisposable
             int del = _db.Cleanup(now - _cfg.HistoryDays * 86400_000L);
             _db.DeleteOldSessions(now - 30L * 86400_000);
             if (del > 0) _log.Info($"{del} old message(s) deleted from the history");
+            DeleteInactiveClients(now);
         }
 
         var open = _db.OpenRecipients(now);
@@ -547,6 +553,22 @@ public sealed class RouterServer : IDisposable
                 if (d is null) _log.Debug($"Message {msg.Id} → {rec.Upn} on {s.Machine}");
             }
         }
+    }
+
+    /// <summary>Deletes clients that have not reported for InactiveClientDays (they register again as new clients).</summary>
+    internal int DeleteInactiveClients(long now)
+    {
+        int days = InactiveClientDays;
+        if (days <= 0) return 0;
+        var old = _db.InactiveClients(now - days * 86400_000L);
+        foreach (var r in old)
+        {
+            _db.DeleteRegistration(r.KeyId);
+            var seen = Protocol.FromUnixMs(r.LastSeen ?? r.CreatedAt).ToLocalTime().ToString("yyyy-MM-dd");
+            _log.Info($"Client deleted – no contact for more than {days} days (last seen {seen}): {r.Identity} on {r.Machine} ({r.ShortId}, {r.Status})");
+        }
+        if (_known.Upns.Count > 0) _known = (0, []);
+        return old.Count;
     }
 
     private static long Backoff(int attempts) => attempts switch

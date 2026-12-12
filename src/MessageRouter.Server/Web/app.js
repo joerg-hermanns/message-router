@@ -556,7 +556,37 @@ pages.settings = async () => {
     toast('Alarm sound saved – clients load it at their next start'); route();
   }, e.target) }, 'Upload');
 
+  // clients without contact for N days are deleted
+  const ina = await api('GET', '/settings/inactive');
+  const days = h('input', { type: 'number', min: 0, max: 3650, value: ina.days, style: 'width:6em' });
+  const preview = h('div', { class: 'small' });
+  const showPreview = async () => {
+    const d = parseInt(days.value, 10);
+    if (!(d > 0)) { preview.replaceChildren(h('span', { class: 'muted' }, 'Clients are never deleted automatically.')); return; }
+    const r = await api('GET', '/settings/inactive?days=' + d);
+    preview.replaceChildren(r.candidates.length
+      ? h('div', {}, h('div', {}, `${r.candidates.length} client(s) without contact for more than ${d} days – deleted when you save:`),
+          table(['User', 'Computer', 'ID', 'Status', 'Last contact'], r.candidates.map(c => h('tr', {},
+            [c.identity, c.machine, h('span', { class: 'mono' }, c.shortId), c.status, fmt(c.lastSeen)].map(x => h('td', {}, x))))))
+      : h('span', { class: 'muted' }, `No client is without contact for more than ${d} days.`));
+  };
+  setTimeout(() => guarded(showPreview), 0);
+  let t;
+  days.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => guarded(showPreview), 400); });
+  const saveDays = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    const d = parseInt(days.value, 10);
+    const r = await api('PUT', '/settings/inactive', { days: isNaN(d) ? -1 : d });
+    toast(`Saved – applies immediately` + (r.deleted ? `, ${r.deleted} client(s) deleted` : ''));
+    route();
+  }, e.target) }, 'Save');
+
   render(h('h1', {}, 'Settings'),
+    h('h2', {}, 'Inactive clients'),
+    h('div', { class: 'panel' },
+      h('div', { class: 'toolbar', style: null }, 'Delete clients that have not contacted the server for', days, 'days', saveDays),
+      h('div', { class: 'small muted' }, '0 = never. Checked every hour; a deleted client registers again as a new client and needs a new approval. ',
+        'Stored as inactiveClientDays in server.json; applies without a restart.'),
+      preview),
     h('h2', {}, 'Alarm sound for CRITICAL messages'),
     h('div', { class: 'panel' },
       snd.hash

@@ -166,6 +166,11 @@ public sealed class Db : IDisposable
         });
     }
 
+    /// <summary>Clients (any status) without contact since <paramref name="cutoff"/> – candidates for deletion.</summary>
+    public List<Registration> InactiveClients(long cutoff) =>
+        Query($"SELECT {RegCols} FROM registrations WHERE kind='client' AND COALESCE(last_seen, created_at) < $c ORDER BY identity",
+              MapReg, ("$c", cutoff));
+
     public List<string> KnownUpns() =>
         Query("SELECT DISTINCT lower(identity) FROM registrations WHERE kind='client' AND status='approved'", r => r.GetString(0));
 

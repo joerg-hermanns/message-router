@@ -145,6 +145,7 @@ there as administrator.
   "offlineAfterSeconds": 0,    // 0 = 3 × heartbeat + 15 s without report → offline
   "offlineQueueHours": 24,     // messages for users who are offline are delivered when they log on within this time
   "confirmTimeoutHours": 8,    // display time 0: not confirmed within this time = "timeout" in the delivery state (0 = never)
+  "inactiveClientDays": 90,    // clients without contact for this many days are deleted (0 = never; also on the web admin page Settings)
   "historyDays": 365,
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
@@ -181,7 +182,7 @@ end of `install-server.ps1` and in `server.log`).
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
-| Settings | edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
+| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
 | Log | the end of `server.log`, optionally refreshing |
 
 **Who may use it – three checks:**
@@ -395,6 +396,12 @@ Every new client key and every new sender is **pending** until an administrator 
 The client shows its ID and key fingerprint under *About*, the send tool prints them – compare them if in doubt.
 A key that later claims another UPN needs a new approval. `autoApprove` in `server.json` approves clients by UPN
 pattern automatically (senders always need an administrator).
+
+**Inactive clients are deleted:** a client (any status) that has not contacted the server for `inactiveClientDays`
+(default **90**, 0 = never) is deleted – checked every hour, each deletion is written to `server.log`. If it comes back
+it registers again as a new client and needs a new approval (or `autoApprove`). Senders are never deleted automatically.
+Set the days in the web admin under *Settings → Inactive clients* (shows which clients would be deleted, applies
+without a restart) or in `server.json`.
 
 ```powershell
 .\MessageRouterServer.exe online           # online clients: UPN, computer, online since, last report, port, addresses
