@@ -515,6 +515,15 @@ public sealed class RouterServer : IDisposable
                 _db.SetRecipientState(msg.Id, rec.Upn, RecipientStates.Timeout);
                 continue;
             }
+            // display time 0 (until confirmed): no answer within confirmTimeoutHours counts as timeout for the delivery
+            // state – the pop-up stays open, a later confirmation still changes the state to confirmed
+            if (rec.State == RecipientStates.Received && msg.TimeoutSec == 0 && _cfg.ConfirmTimeoutHours > 0
+                && rec.ReceivedAt is long ra0 && now > ra0 + _cfg.ConfirmTimeoutHours * 3600_000L)
+            {
+                _db.SetRecipientState(msg.Id, rec.Upn, RecipientStates.Timeout);
+                _log.Info($"Message {msg.Id}: {rec.Upn} has not confirmed within {_cfg.ConfirmTimeoutHours} h → timeout");
+                continue;
+            }
             if (!sessionsByUpn.TryGetValue(rec.Upn, out var sessions)) continue;
             foreach (var s in sessions)
             {

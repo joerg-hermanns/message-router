@@ -144,6 +144,7 @@ there as administrator.
   "heartbeatSeconds": 25,      // clients report every N seconds
   "offlineAfterSeconds": 0,    // 0 = 3 × heartbeat + 15 s without report → offline
   "offlineQueueHours": 24,     // messages for users who are offline are delivered when they log on within this time
+  "confirmTimeoutHours": 8,    // display time 0: not confirmed within this time = "timeout" in the delivery state (0 = never)
   "historyDays": 365,
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
@@ -278,7 +279,9 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   change (e.g. `C:\Program Files`, set up as administrator) and leave `allowExit` out of `client.json`.
 - **Pop-up**: subject in the title bar; sender, time, severity icon (LOW blue *i*, MEDIUM yellow *!*, HIGH orange
   triangle, CRITICAL red octagon); text; countdown (stops while the mouse is over the window) and **Confirm**.
-  Display time 0 = stays until the user confirms. Closing with × counts as confirming. Confirming on one computer
+  Display time 0 = stays until the user confirms; for the delivery state (sender, web admin, `mrsend status`) the
+  server counts it as *timeout* when it is not confirmed within `confirmTimeoutHours` (server.json, default 8 hours,
+  0 = never) – a later confirmation still changes it to *confirmed*. Closing with × counts as confirming. Confirming on one computer
   closes the same message on the user's other computers. HIGH and CRITICAL take the focus and flash in the task bar;
   CRITICAL plays the alarm sound in a loop (*Mute alarm* stops it).
 - Command line: `--server NAME[:PORT]`, `--port N`, `--config FILE`, `--data FOLDER`, `--reset-server-key` (forget the
@@ -532,7 +535,7 @@ field of the rule's executor action.
 | `title` | subject of the mail | title bar of the pop-up |
 | `text` | the rule's **Message**, else the text of the mail | own text instead (MailRouter placeholders work; formatting `markup`) |
 | `severity` | `LOW` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
-| `timeout` | `0` | display seconds, 0 = until confirmed |
+| `timeout` | `0` | display seconds, 0 = until confirmed (delivery state *timeout* after `confirmTimeoutHours`, default 8 h) |
 | `from` | sender of the mail | name in the pop-up |
 | `format` | `plain` for the mail text, `markup` for `text` / Message | |
 | `mail_header` | `false` | `true`: "Von / Empfangen / Betreff" above the mail text |
