@@ -16,7 +16,12 @@ if (-not $NoTest) {
     & $dotnet test (Join-Path $PSScriptRoot 'tests\MessageRouter.Tests') -c Release
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 }
-if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+# settings edited in dist (install-client.json, MessageRouter.json, mrsend.json) survive the build
+$keep = @{}
+if (Test-Path $Out) {
+    Get-ChildItem $Out -Filter *.json | ForEach-Object { $keep[$_.Name] = [IO.File]::ReadAllBytes($_.FullName) }
+    Remove-Item -Recurse -Force $Out
+}
 New-Item -ItemType Directory $Out | Out-Null
 foreach ($p in 'MessageRouter.Server', 'MessageRouter.Client', 'MessageRouter.Send') {
     & $dotnet publish (Join-Path $PSScriptRoot "src\$p") -c Release -o (Join-Path $Out 'tmp') -p:DebugType=None
@@ -31,4 +36,8 @@ Copy-Item (Join-Path $PSScriptRoot 'install-client.cmd') $Out
 Copy-Item (Join-Path $PSScriptRoot 'examples\install-client.json') $Out
 Copy-Item (Join-Path $PSScriptRoot 'examples\MessageRouter.json') $Out
 Copy-Item (Join-Path $PSScriptRoot 'examples\mrsend.json') $Out
+foreach ($name in $keep.Keys) {
+    [IO.File]::WriteAllBytes((Join-Path $Out $name), $keep[$name])
+    Write-Host "kept your $name in $Out (the example is in .\examples)"
+}
 Get-ChildItem $Out | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize

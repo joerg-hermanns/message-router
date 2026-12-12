@@ -1,5 +1,5 @@
 {
-  "server": "messagerouter.example.local",
+  "server": "",
   "port": 47800,
   "fingerprint": "",
   "historyDays": null,

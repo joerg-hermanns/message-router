@@ -2,7 +2,8 @@
 .SYNOPSIS
     Installs or updates the Message Router client for the logged-on user – no administrator rights needed.
 .DESCRIPTION
-    Reads install-client.json (next to this script), then:
+    Reads install-client.json (next to this script). Without "server" there, the server is taken from a DNS TXT record
+    "MESSAGEROUTER=<server>" of the computer's (or user's) DNS domain. Then:
       1. ends a running client of this user (clean exit, forced after 15 seconds),
       2. copies MessageRouter.exe into a folder the user can write (default %LOCALAPPDATA%\Programs\MessageRouter),
       3. sets server, port, optional fingerprint, history days and allowExit for this user
@@ -28,6 +29,40 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Write-Step([string]$Text) { Write-Host "-> $Text" }
+
+# Domains to ask for the TXT record: the computer's DNS domain and the user's, each with its parent domains
+# (pc.sub.hego.intra -> sub.hego.intra, hego.intra).
+function Get-DnsDomains {
+    $names = @()
+    try { $names += [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName } catch { }
+    $names += $env:USERDNSDOMAIN
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($n in $names) {
+        if (-not $n) { continue }
+        $labels = $n.Trim().TrimEnd('.').ToLowerInvariant().Split('.')
+        for ($i = 0; $i -le $labels.Count - 2; $i++) {
+            $d = $labels[$i..($labels.Count - 1)] -join '.'
+            if (-not $list.Contains($d)) { $list.Add($d) }
+        }
+    }
+    return $list
+}
+
+# Server from DNS: TXT record "MESSAGEROUTER=messagerouter.example.local" (optionally "name:port") on the domain.
+function Find-ServerInDns {
+    foreach ($domain in Get-DnsDomains) {
+        try { $records = @(Resolve-DnsName -Name $domain -Type TXT -DnsOnly -ErrorAction Stop | Where-Object { $_.Type -eq 'TXT' }) }
+        catch { continue }   # no TXT records / domain not resolvable
+        foreach ($r in $records) {
+            foreach ($text in @($r.Strings)) {
+                if ($text -match '^\s*MESSAGEROUTER\s*=\s*(\S+)\s*$') {
+                    return [pscustomobject]@{ Server = $Matches[1]; Domain = $domain }
+                }
+            }
+        }
+    }
+    return $null
+}
 
 function Invoke-Client([string]$Exe, [string[]]$Arguments) {
     # MessageRouter.exe is a Windows program: Start-Process -Wait waits for it and yields the exit code
@@ -73,9 +108,16 @@ try {
         exit 0
     }
 
-    $server = [string]$cfg.server
-    if (-not $server -or $server -match '^\s*$' -or $server -eq 'messagerouter.example.local') {
-        throw "Please enter the server in $Config (""server"")."
+    $server = ([string]$cfg.server).Trim()
+    if ($server -eq 'messagerouter.example.local') { throw "Please enter the server in $Config (""server""), or leave it empty to look it up in DNS." }
+    if (-not $server) {
+        # no server in the JSON: TXT record MESSAGEROUTER=<server> of the domain
+        $found = Find-ServerInDns
+        if (-not $found) {
+            throw "No server in $Config and no DNS TXT record ""MESSAGEROUTER=<server>"" found (asked: $((Get-DnsDomains) -join ', '))."
+        }
+        $server = $found.Server
+        Write-Step "Server from DNS (TXT record of $($found.Domain)): $server"
     }
     $port = if ($cfg.port) { [int]$cfg.port } else { 47800 }
     if ($port -lt 1 -or $port -gt 65535) { throw "Invalid port in ${Config}: $port" }

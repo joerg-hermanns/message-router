@@ -341,6 +341,17 @@ the version lying next to it and starts it:
 }
 ```
 
+`server` empty (or missing) = look it up in DNS: a **TXT record** on the DNS domain of the computer (or of the user;
+parent domains are asked, too) with the text `MESSAGEROUTER=messagerouter.hego.intra` (optionally
+`MESSAGEROUTER=name:port`). So one JSON fits every location – create the record once per domain:
+
+```powershell
+# on a DNS server (as DNS admin) – "@" = the zone itself
+Add-DnsServerResourceRecord -ZoneName hego.intra -Name "@" -Txt -DescriptiveText "MESSAGEROUTER=messagerouter.hego.intra"
+Resolve-DnsName hego.intra -Type TXT          # check from a client
+```
+
+The value found is written into the user's configuration like a server from the JSON.
 `fingerprint` empty = remember the server key on first contact; `historyDays` null = default (90); `allowExit` false
 = the user cannot end the client (autostart is then always on); `installDir` must be writable by the user.
 
@@ -348,7 +359,7 @@ What it does, every time:
 1. ends the running client of the user (`MessageRouter.exe --exit`, clean – the tray icon disappears; after 15 seconds
    or for older versions: forced),
 2. copies `MessageRouter.exe` to `installDir` (default `%LOCALAPPDATA%\Programs\MessageRouter`),
-3. writes server, port, fingerprint, `historyDays` and `allowExit` into `%LOCALAPPDATA%\MessageRouter\client.json` –
+3. takes the server from the JSON or the DNS TXT record and writes server, port, fingerprint, `historyDays` and `allowExit` into `%LOCALAPPDATA%\MessageRouter\client.json` –
    the remembered server key stays unless the server changes,
 4. switches the autostart at logon on or off (`HKCU\…\Run`, pointing to the installed EXE),
 5. starts the client.
@@ -585,6 +596,7 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
 .\build.ps1            # runs the tests, then publishes the three EXE files and the examples into .\dist
+                       # (JSON settings already edited in .\dist are kept)
 .\build.ps1 -NoTest
 dotnet test tests\MessageRouter.Tests
 ```
