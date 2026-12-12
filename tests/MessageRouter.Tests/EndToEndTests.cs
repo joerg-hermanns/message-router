@@ -151,4 +151,57 @@ public sealed class EndToEndTests : IAsyncLifetime
         await Assert.ThrowsAsync<TimeoutException>(() => client.RequestAsync<StatusMsg>(new HeartbeatMsg { InstanceId = inst }, attempts: 2, firstTimeoutMs: 300));
         Assert.True(unknown);
     }
+
+    [Fact]
+    public async Task Client_sends_only_to_allowed_groups_and_their_members()
+    {
+        File.WriteAllText(Path.Combine(_dir.FullName, "groups.json"),
+            """{ "it": ["anna@hego.intra", "bob@hego.intra"], "boss": ["chef@hego.intra"] }""");
+        File.WriteAllText(_cfg.SendRightsFile, """{ "rules": [ { "who": ["anna@hego.intra"], "groups": ["it"] } ] }""");
+
+        async Task<(ServerLink Link, KeyPair Key, string Inst)> Client(string upn)
+        {
+            var key = KeyPair.Create();
+            var link = new ServerLink(key, Opts());
+            await link.ConnectAsync();
+            var inst = Protocol.NewId();
+            await link.RequestAsync<StatusMsg>(new RegisterMsg { Identity = upn, InstanceId = inst, Port = link.LocalPort, Machine = "PC" }, includeKey: true);
+            _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+            return (link, key, inst);
+        }
+
+        var (anna, annaKey, annaInst) = await Client("anna@hego.intra");
+        var (bob, bobKey, bobInst) = await Client("bob@hego.intra");
+        try
+        {
+            // anna may send: the status carries a rights hash, rightsGet lists @it with its members
+            var st = await anna.RequestAsync<StatusMsg>(new HeartbeatMsg { InstanceId = annaInst, Port = anna.LocalPort });
+            Assert.NotNull(st.SendRights);
+            var rights = await anna.RequestAsync<RightsMsg>(new RightsGetMsg());
+            Assert.True(rights.CanSend);
+            Assert.Equal("it", Assert.Single(rights.Groups).Name);
+            Assert.Contains("bob@hego.intra", rights.Groups[0].Members);
+
+            Assert.True((await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = "to the group" })).Ok);
+            Assert.True((await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["bob@hego.intra"], Text = "to a member" })).Ok);
+            var r1 = await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["@boss"], Text = "other group" });
+            Assert.False(r1.Ok);
+            Assert.Contains("@boss", r1.Error);
+            Assert.False((await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["chef@hego.intra"], Text = "not a member" })).Ok);
+            Assert.False((await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["*@hego.intra"], Text = "pattern" })).Ok);
+
+            // the sender shown to the recipients is anna's UPN, not a label she chose
+            var sent = await anna.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = "label", FromLabel = "IT department" });
+            Assert.Null(_db.GetMessage(sent.MsgId!)!.FromLabel);
+
+            // bob has no rule: no hash, every send refused
+            var stBob = await bob.RequestAsync<StatusMsg>(new HeartbeatMsg { InstanceId = bobInst, Port = bob.LocalPort });
+            Assert.Null(stBob.SendRights);
+            Assert.False((await bob.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = "no right" })).Ok);
+        }
+        finally
+        {
+            anna.Dispose(); bob.Dispose(); annaKey.Dispose(); bobKey.Dispose();
+        }
+    }
 }

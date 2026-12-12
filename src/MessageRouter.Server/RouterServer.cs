@@ -28,6 +28,9 @@ public sealed class RouterServer : IDisposable
 
     public int Port => ((IPEndPoint?)_socket?.LocalEndPoint)?.Port ?? _cfg.Port;
     public Groups Groups => _groups;
+    public SendRights SendRights => _rights;
+    private readonly SendRights _rights;
+    private (long At, List<string> Upns) _known = (0, []);
     public SoundStore Sound => _sound;
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
@@ -37,6 +40,7 @@ public sealed class RouterServer : IDisposable
         _db = db;
         _log = log;
         _groups = new Groups(cfg.GroupsFile);
+        _rights = new SendRights(cfg.SendRightsFile, _groups);
         _sound = new SoundStore(cfg.SoundDir);
     }
 
@@ -217,7 +221,18 @@ public sealed class RouterServer : IDisposable
             SoundHash = hash,
             SoundSize = size,
             SoundExt = ext,
+            SendRights = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved
+                ? _rights.For(reg.Identity, KnownUpnsCached()).Hash is { Length: > 0 } h ? h : null
+                : null,
         };
+    }
+
+    /// <summary>Approved UPNs, re-read at most every 10 seconds (heartbeats of many clients).</summary>
+    private List<string> KnownUpnsCached()
+    {
+        var now = Environment.TickCount64;
+        if (now - _known.At > 10_000) _known = (now, _db.KnownUpns());
+        return _known.Upns;
     }
 
     private static string Clean(string? s, int max)
@@ -272,9 +287,13 @@ public sealed class RouterServer : IDisposable
                 break;
 
             case SendMsg send:
-                Answer(c, approved && c.Reg.Kind == Kinds.Sender
-                    ? OnSend(c, send)
-                    : new SendResultMsg { Ok = false, Error = NotAllowed(c.Reg, "send messages") });
+                Answer(c, !approved ? new SendResultMsg { Ok = false, Error = NotAllowed(c.Reg, "send messages") }
+                    : c.Reg.Kind == Kinds.Sender ? OnSend(c, send)
+                    : OnClientSend(c, send));
+                break;
+
+            case RightsGetMsg when approved && c.Reg.Kind == Kinds.Client:
+                Answer(c, OnRightsGet(c));
                 break;
 
             case QueryMsg q:
@@ -356,6 +375,31 @@ public sealed class RouterServer : IDisposable
     }
 
     private SendResultMsg OnSend(Ctx c, SendMsg m) => Submit(c.KeyHex, c.Reg.Identity, m);
+
+    /// <summary>A user sends from the client: only to the groups of client-send.json (or single members of them).</summary>
+    private SendResultMsg OnClientSend(Ctx c, SendMsg m)
+    {
+        if (_rights.LoadError != null) _log.Warn(_rights.LoadError);
+        var allowed = _rights.For(c.Reg.Identity, _db.KnownUpns());
+        if (SendRights.Check(allowed, m.To) is { } why)
+        {
+            _log.Warn($"Client send refused: {c.Reg.Identity} on {c.Reg.Machine} to {string.Join(", ", m.To)} – {why}");
+            return new SendResultMsg { Ok = false, Error = why };
+        }
+        m.FromLabel = null;   // the recipients see the UPN of the user
+        return Submit(c.KeyHex, c.Reg.Identity, m);
+    }
+
+    private RightsMsg OnRightsGet(Ctx c)
+    {
+        var a = _rights.For(c.Reg.Identity, KnownUpnsCached());
+        return new RightsMsg
+        {
+            CanSend = a.CanSend,
+            Hash = a.Hash,
+            Groups = a.Groups.Select(g => new RightsGroup { Name = g.Key, Members = g.Value }).ToList(),
+        };
+    }
 
     /// <summary>Send from the web admin (sender = the Windows account logged on to the web admin).</summary>
     public SendResultMsg SendFromWeb(string account, SendMsg m)

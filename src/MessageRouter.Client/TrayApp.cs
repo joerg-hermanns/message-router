@@ -18,6 +18,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly AlarmPlayer _alarm;
     private readonly Control _invoker = new();
     private HistoryForm? _history;
+    private SendForm? _sendForm;
+    private readonly ToolStripMenuItem _sendItem;
     private readonly TrayPromoter? _promoter;
     private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
     private ConnState _lastState = ConnState.Connecting;
@@ -53,6 +55,8 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
+        _sendItem = new ToolStripMenuItem("Send message …", null, (_, _) => ShowSend()) { Visible = false };
+        menu.Items.Add(_sendItem);
         menu.Items.Add("Message history …", null, (_, _) => ShowHistory());
         menu.Items.Add("About …", null, (_, _) => ShowInfo());
         menu.Items.Add("Reconnect", null, (_, _) => _core.Reconnect());
@@ -80,6 +84,7 @@ internal sealed class TrayApp : ApplicationContext
         _pruneTimer.Start();
 
         _core.StateChanged += OnStateChanged;
+        _core.RightsChanged += OnRightsChanged;
         _core.MessageArrived += ShowPopup;
         _core.MessageDismissed += id => _popups.FirstOrDefault(p => p.Entry.MsgId == id)?.CloseWith(CloseReason.Dismissed);
         _core.Start();
@@ -88,8 +93,32 @@ internal sealed class TrayApp : ApplicationContext
         foreach (var h in _store.History.Where(h => h.State == "open").Reverse()) ShowPopup(h);
     }
 
+    /// <summary>"Send message …" only for users the administrator allowed to send (web admin: Client sending).</summary>
+    private void OnRightsChanged()
+    {
+        _sendItem.Visible = _core.Rights != null;
+        UpdateSendItem();
+        if (_core.Rights is null && _sendForm is { IsDisposed: false }) _sendForm.Close();
+    }
+
+    private void UpdateSendItem()
+    {
+        bool online = _core.State == ConnState.Online;
+        _sendItem.Enabled = online;
+        _sendItem.ToolTipText = online ? null : "not connected to the server";
+    }
+
+    private void ShowSend()
+    {
+        if (_core.Rights is not { } rights) return;
+        if (_sendForm is { IsDisposed: false }) { _sendForm.Activate(); return; }
+        _sendForm = new SendForm(_core, rights);
+        _sendForm.Show();
+    }
+
     private void OnStateChanged()
     {
+        UpdateSendItem();
         var st = _core.State;
         _statusItem.Text = _core.StateText;
         var tip = $"Message Router – {_core.StateText}";

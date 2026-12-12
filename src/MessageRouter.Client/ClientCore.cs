@@ -34,6 +34,9 @@ public sealed class ClientCore : IDisposable
     public string StateText { get; private set; } = "connecting …";
     public string? SoundFile { get; private set; }
 
+    /// <summary>Groups / users the logged-on user may send to (null: no right to send).</summary>
+    public RightsMsg? Rights { get; private set; }
+    public event Action? RightsChanged;
     public event Action? StateChanged;
     public event Action<HistoryEntry>? MessageArrived;
     public event Action<string>? MessageDismissed;
@@ -116,6 +119,7 @@ public sealed class ClientCore : IDisposable
                         SetState(ConnState.Online, $"connected to {_cfg.Server}");
                         await FlushOutbox(ct);
                         await SyncSound(status, ct);
+                        await SyncRights(status, ct);
                         break;
                     case RegStatus.Pending:
                         SetState(ConnState.Pending, status.Text ?? "waiting for approval");
@@ -265,6 +269,36 @@ public sealed class ClientCore : IDisposable
             _log.Info("Alarm sound updated");
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { _log.Warn($"Alarm sound not loaded: {ex.Message}"); }
+    }
+
+    private async Task SyncRights(StatusMsg st, CancellationToken ct)
+    {
+        if (st.SendRights is null)
+        {
+            if (Rights != null) { Rights = null; _log.Info("Sending from the client: not allowed"); _ui.Post(_ => RightsChanged?.Invoke(), null); }
+            return;
+        }
+        if (Rights?.Hash == st.SendRights || _link is null) return;
+        try
+        {
+            var r = await _link.RequestAsync<RightsMsg>(new RightsGetMsg(), ct: ct);
+            Rights = r.CanSend ? r : null;
+            _log.Info(Rights is null ? "Sending from the client: not allowed"
+                                     : $"Sending from the client allowed to {string.Join(", ", r.Groups.Select(g => "@" + g.Name))}");
+            _ui.Post(_ => RightsChanged?.Invoke(), null);
+        }
+        catch (TimeoutException) { }        // next heartbeat
+        catch (ServerErrorException) { }    // older server
+    }
+
+    /// <summary>Send a message as the logged-on user (the server checks the rights again).</summary>
+    public async Task<SendResultMsg> SendAsync(SendMsg m)
+    {
+        var link = _link;
+        if (link is null || State != ConnState.Online) return new SendResultMsg { Ok = false, Error = "not connected to the server" };
+        try { return await link.RequestAsync<SendResultMsg>(m, attempts: 4, ct: _cts.Token); }
+        catch (TimeoutException) { return new SendResultMsg { Ok = false, Error = "no answer from the server" }; }
+        catch (ServerErrorException ex) { return new SendResultMsg { Ok = false, Error = ex.Message }; }
     }
 
     public void Dispose()

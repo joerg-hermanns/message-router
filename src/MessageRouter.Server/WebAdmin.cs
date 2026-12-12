@@ -428,6 +428,59 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // -------------------------------------------------------------------------- client sending (client-send.json)
+        api.MapGet("/sendrights", () =>
+        {
+            var r = _h.Server.SendRights;
+            var g = _h.Server.Groups;
+            var known = db.KnownUpns();
+            return Ok(new
+            {
+                rules = r.Rules.Select(x => new
+                {
+                    who = x.Who, groups = x.Groups,
+                    senders = g.Resolve(x.Who, known).Users.ToList(),
+                }),
+                groups = g.All.Keys.Order(StringComparer.OrdinalIgnoreCase),
+                known = known.Order(StringComparer.OrdinalIgnoreCase),
+                error = r.LoadError,
+            });
+        });
+
+        api.MapGet("/sendrights/check", (string? upn) =>
+        {
+            upn = (upn ?? "").Trim();
+            if (!upn.Contains('@')) return Bad("UPN expected (user@domain).");
+            var a = _h.Server.SendRights.For(upn, db.KnownUpns());
+            return Ok(new { upn, canSend = a.CanSend, groups = a.Groups.Keys, users = a.Users });
+        });
+
+        api.MapPut("/sendrights", (HttpContext ctx, SendRightsRequest req) =>
+        {
+            var rules = (req.Rules ?? []).Select(r => new SendRights.Rule(
+                (r.Who ?? []).Select(w => w.Trim()).Where(w => w.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                (r.Groups ?? []).Select(x => x.Trim().TrimStart('@')).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+                .ToList();
+            var errors = SendRights.Validate(rules, _h.Server.Groups.All);
+            if (errors.Count > 0) return Bad(string.Join("; ", errors));
+            var sb = new StringBuilder();
+            sb.Append("{\n  // Who may send messages from the client (tray menu \"Send message …\") and to which groups.\n");
+            sb.Append("  // \"who\": UPNs, patterns (*@domain) or @groups of groups.json; \"groups\": the groups they may send to –\n");
+            sb.Append("  // also to single members of these groups. Edited in the web admin (page \"Client sending\"); applies immediately.\n");
+            sb.Append("  \"rules\": [");
+            for (int i = 0; i < rules.Count; i++)
+            {
+                sb.Append(i == 0 ? "\n" : ",\n");
+                sb.Append("    { \"who\": [").Append(string.Join(", ", rules[i].Who.Select(w => JsonSerializer.Serialize(w))))
+                  .Append("], \"groups\": [").Append(string.Join(", ", rules[i].Groups.Select(x => JsonSerializer.Serialize(x)))).Append("] }");
+            }
+            sb.Append(rules.Count > 0 ? "\n  ]\n}\n" : "]\n}\n");
+            Backup(_cfg.SendRightsFile);
+            WriteAtomic(_cfg.SendRightsFile, sb.ToString());
+            Audit(ctx, $"saved client-send.json ({rules.Count} rules)");
+            return Ok(new { ok = true });
+        });
+
         // -------------------------------------------------------------------------- settings
         api.MapGet("/config", () => Ok(new { text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson, path = _cfg.ConfigFile }));
 
@@ -763,6 +816,14 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     public sealed class GroupsRequest { public List<GroupDto>? Groups { get; set; } }
+
+    public sealed class SendRuleDto
+    {
+        public List<string>? Who { get; set; }
+        public List<string>? Groups { get; set; }
+    }
+
+    public sealed class SendRightsRequest { public List<SendRuleDto>? Rules { get; set; } }
 
     public sealed class ConfigRequest
     {

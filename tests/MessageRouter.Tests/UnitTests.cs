@@ -273,3 +273,27 @@ public class FileLogTests
         finally { Directory.Delete(dir, true); }
     }
 }
+
+public class SendRightsTests
+{
+    [Fact]
+    public void ValidateFindsUnknownGroupsAndBadEntries()
+    {
+        var groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["it"] = ["a@x.de"] };
+        Assert.Empty(SendRights.Validate([new SendRights.Rule(["@it", "*@x.de", "b@x.de"], ["it"])], groups));
+        var errors = SendRights.Validate([new SendRights.Rule(["@nope", "justaname"], ["missing"]), new SendRights.Rule([], [])], groups);
+        Assert.Contains(errors, e => e.Contains("@nope"));
+        Assert.Contains(errors, e => e.Contains("justaname"));
+        Assert.Contains(errors, e => e.Contains("@missing"));
+        Assert.Contains(errors, e => e.Contains("nobody"));
+    }
+
+    [Fact]
+    public void DefaultFileHasNoRules()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"mr-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, SendRights.DefaultJson);
+        try { Assert.Empty(SendRights.Parse(MessageRouter.Shared.JsonConfig.Load(path))); }
+        finally { File.Delete(path); }
+    }
+}

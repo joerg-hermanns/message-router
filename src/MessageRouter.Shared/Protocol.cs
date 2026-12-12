@@ -73,6 +73,8 @@ public static class RegStatus
 [JsonDerivedType(typeof(SendResultMsg), "sendResult")]
 [JsonDerivedType(typeof(QueryMsg), "query")]
 [JsonDerivedType(typeof(QueryResultMsg), "queryResult")]
+[JsonDerivedType(typeof(RightsGetMsg), "rightsGet")]
+[JsonDerivedType(typeof(RightsMsg), "rights")]
 public abstract class ProtoMsg
 {
     public string Id { get; set; } = Protocol.NewId();
@@ -119,6 +121,8 @@ public sealed class StatusMsg : ProtoMsg
     public int SoundSize { get; set; }
     public string? SoundExt { get; set; }
     public long ServerTime { get; set; } = Protocol.Now;
+    /// <summary>Clients: set when the user may send messages; changes when the rights change (then: rightsGet).</summary>
+    public string? SendRights { get; set; }
 }
 
 public sealed class ByeMsg : ProtoMsg
@@ -224,6 +228,22 @@ public sealed class QueryResultMsg : ProtoMsg
     public string? Error { get; set; }
     public string MsgId { get; set; } = "";
     public List<RecipientState> Recipients { get; set; } = [];
+}
+
+/// <summary>Client → server: which groups / users may the logged-on user send to?</summary>
+public sealed class RightsGetMsg : ProtoMsg;
+
+public sealed class RightsMsg : ProtoMsg
+{
+    public bool CanSend { get; set; }
+    public string? Hash { get; set; }
+    public List<RightsGroup> Groups { get; set; } = [];
+}
+
+public sealed class RightsGroup
+{
+    public string Name { get; set; } = "";
+    public List<string> Members { get; set; } = [];
 }
 
 public sealed class RecipientState

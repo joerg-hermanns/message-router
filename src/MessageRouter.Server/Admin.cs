@@ -31,6 +31,12 @@ internal static class Admin
             File.WriteAllText(groups, ServerConfig.DefaultGroupsJson);
             Console.WriteLine($"created: {groups}");
         }
+        var rights = Path.Combine(dataDir, "client-send.json");
+        if (!File.Exists(rights))
+        {
+            File.WriteAllText(rights, SendRights.DefaultJson);
+            Console.WriteLine($"created: {rights} (who may send from the client – nobody yet)");
+        }
         if (manageFirewall is bool mf)
             File.WriteAllText(cfgPath, ServerConfig.SetTopLevel(File.ReadAllText(cfgPath), "firewall", mf ? "true" : "false"));
         var access = Path.Combine(dataDir, "access.txt");

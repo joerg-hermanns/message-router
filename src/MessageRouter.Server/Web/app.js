@@ -333,6 +333,77 @@ pages.groups = async () => {
   draw();
 };
 
+// ------------------------------------------------------------------------------------------------ client sending
+pages.sendrights = async () => {
+  const data = await api('GET', '/sendrights');
+  let rules = data.rules.map(r => ({ who: [...r.who], groups: [...r.groups], senders: r.senders, saved: true }));
+  let dirty = false;
+  leaveGuard = () => dirty;
+  const state = h('span', { class: 'dirty' });
+  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const list = h('div');
+  const whoList = h('datalist', { id: 'who' }, ...data.groups.map(g => h('option', { value: '@' + g })), ...data.known.map(u => h('option', { value: u })));
+
+  const chips = (arr, cls, prefix) => h('div', { class: 'chips' }, arr.length
+    ? arr.map((v, j) => h('span', { class: 'chip' + (cls(v) ? ' group' : '') }, prefix + v,
+        h('button', { title: 'remove', onclick: () => { arr.splice(j, 1); setDirty(); draw(); } }, '×')))
+    : h('span', { class: 'muted' }, 'none'));
+
+  const draw = () => list.replaceChildren(...(rules.length ? rules.map((r, i) => {
+    const who = h('input', { type: 'text', list: 'who', placeholder: 'user@domain, *@domain or @group', autocomplete: 'off' });
+    const addWho = () => {
+      for (const v of who.value.split(/[,;\s]+/).map(x => x.trim()).filter(Boolean))
+        if (!r.who.some(x => x.toLowerCase() === v.toLowerCase())) r.who.push(v);
+      r.saved = false; setDirty(); draw();
+    };
+    who.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWho(); } });
+    const free = data.groups.filter(g => !r.groups.some(x => x.toLowerCase() === g.toLowerCase()));
+    const grp = h('select', {}, h('option', { value: '' }, free.length ? 'add a group …' : 'all groups added'), ...free.map(g => h('option', { value: g }, '@' + g)));
+    grp.addEventListener('change', () => { if (grp.value) { r.groups.push(grp.value); setDirty(); draw(); } });
+    return h('div', { class: 'group-card' },
+      h('div', { class: 'head' }, h('b', {}, `Rule ${i + 1}`), h('span', { class: 'grow', style: null }),
+        h('button', { class: 'mini danger', onclick: () => { rules.splice(i, 1); setDirty(); draw(); } }, 'Delete rule')),
+      h('div', { class: 'small muted' }, 'Who may send (logged-on users):'),
+      chips(r.who, v => v.startsWith('@'), ''),
+      h('div', { class: 'add' }, who, h('button', { onclick: addWho }, 'Add')),
+      h('div', { class: 'small muted', style: null }, 'May send to these groups – and to single members of them:'),
+      chips(r.groups, () => true, '@'),
+      h('div', { class: 'add' }, grp),
+      r.saved && r.senders ? h('div', { class: 'resolved' }, `Applies to ${r.senders.length} known user(s)` + (r.senders.length ? ': ' + r.senders.join(', ') : '')) : null);
+  }) : [h('p', { class: 'muted' }, 'No rules – nobody can send from the client.')]));
+
+  // what may one user do?
+  const upn = h('input', { type: 'text', list: 'who', size: 32, placeholder: 'user@domain', autocomplete: 'off' });
+  const result = h('div', { class: 'small' });
+  const check = () => guarded(async () => {
+    const r = await api('GET', '/sendrights/check?upn=' + encodeURIComponent(upn.value.trim()));
+    result.replaceChildren(r.canSend
+      ? h('span', {}, st('approved', 'may send'), ` to ${r.groups.map(g => '@' + g).join(', ')} and to ${r.users.length} single user(s): ${r.users.join(', ')}`)
+      : st('off', 'may not send from the client'));
+  });
+  upn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+
+  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/sendrights', { rules: rules.map(r => ({ who: r.who, groups: r.groups })) });
+    dirty = false; toast('Saved – applies immediately; clients show the menu item within one heartbeat'); route();
+  }, e.target) }, 'Save');
+
+  render(h('h1', {}, 'Client sending'),
+    data.error ? h('div', { class: 'notice bad' }, data.error) : null,
+    h('p', { class: 'muted' }, 'Users who match a rule get "Send message …" in the tray menu of their client. ',
+      'They can send to the groups of their rules, or to single users who are members of these groups – never to anybody else. ',
+      'Who: UPNs, patterns (*@domain) or @groups (see Groups). Stored in client-send.json; applies immediately.'),
+    whoList,
+    h('div', { class: 'toolbar' },
+      h('button', { onclick: () => { rules.push({ who: [], groups: [], saved: false }); setDirty(); draw(); } }, '+ New rule'),
+      save, h('button', { onclick: () => { if (!dirty || confirm('Discard changes?')) { dirty = false; route(); } } }, 'Discard'), state),
+    list,
+    h('h2', {}, 'Check a user'),
+    h('div', { class: 'toolbar' }, upn, h('button', { onclick: check }, 'Check'), h('span', { class: 'small muted' }, '(as saved)')),
+    result);
+  draw();
+};
+
 // ------------------------------------------------------------------------------------------------ access list
 pages.access = async () => {
   const a = await api('GET', '/access');

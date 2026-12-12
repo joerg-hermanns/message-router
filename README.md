@@ -126,6 +126,7 @@ there as administrator.
 |---|---|
 | `C:\ProgramData\MessageRouter\server.json` | port, heartbeat, offline queue, history, auto approval, logging |
 | `C:\ProgramData\MessageRouter\groups.json` | groups (applies immediately, no restart) |
+| `C:\ProgramData\MessageRouter\client-send.json` | who may send from the client, to which groups (applies immediately) |
 | `C:\ProgramData\MessageRouter\messagerouter.db` | registrations, sessions, history, delivery state (SQLite) |
 | `C:\ProgramData\MessageRouter\server.key` | private key of the server (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
@@ -176,6 +177,7 @@ end of `install-server.ps1` and in `server.log`).
 | Messages | history; per message the text and the state of every recipient and client (received, confirmed, timeout) |
 | Send message | to UPNs and @groups, title, multi-line text, severity, display time – the sender appears as `web:DOMAIN\user` |
 | Groups | create, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
+| Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
 | Settings | edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
@@ -267,7 +269,7 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 - **Always visible**: on Windows 11 the client switches its tray icon to "always show in the task bar" at every start
   (`IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`), so it does not disappear in the `^` overflow.
   Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
-- **Tray menu**: status, *Message history* (all received messages), *About* (UPN, port, addresses, key
+- **Tray menu**: status, *Send message …* (only for users allowed to, see [Sending from the client](#sending-from-the-client)), *Message history* (all received messages), *About* (UPN, port, addresses, key
   fingerprints), *Reconnect*, *Start with Windows*, *Exit*.
 - **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
   autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
@@ -412,6 +414,31 @@ Groups are edited in the [web admin](#web-admin) under *Groups*, or directly in
 
 Senders address a group as `@it`, a user by UPN, several targets separated by `,` or `;`.
 `.\MessageRouterServer.exe groups` shows every group with its resolved members.
+
+## Sending from the client
+
+Users can send messages themselves from the tray menu (*Send message …*) – only if the administrator allows it, on the
+web admin page **Client sending** (stored in `C:\ProgramData\MessageRouter\client-send.json`):
+
+```jsonc
+{
+  "rules": [
+    { "who": ["@it", "max@hego.de"], "groups": ["oncall", "all"] },
+    { "who": ["*@sales.hego.de"],    "groups": ["sales"] }
+  ]
+}
+```
+
+- **who**: logged-on users – UPNs, patterns (`*@domain`) or `@groups` of `groups.json`.
+- **groups**: the groups these users may send to. They may send to these groups, or to **single users who are members
+  of one of them** – never to anybody else (no other users, no patterns). Several matching rules add up.
+- The server checks every message again; a refused attempt is logged. Recipients see the UPN of the user as sender.
+- Changes apply immediately. The clients get the new rights with their next heartbeat (≤ 25 s): the menu item
+  appears or disappears without a restart.
+- The page *Client sending* shows to whom each rule applies, and *Check a user* lists what one user may do.
+
+The window lets the user pick groups and/or single members, enter subject and text (plain text), severity and
+display time (0 = until confirmed).
 
 ## Sending messages
 

@@ -32,6 +32,7 @@ public sealed class ServerConfig
 
     public string ConfigFile => Path.Combine(DataDir, "server.json");
     public string GroupsFile => Path.Combine(DataDir, "groups.json");
+    public string SendRightsFile => Path.Combine(DataDir, "client-send.json");
     public string KeyFile => Path.Combine(DataDir, "server.key");
     public string DbFile => Path.Combine(DataDir, "messagerouter.db");
     public string SoundDir => Path.Combine(DataDir, "sound");
