@@ -21,6 +21,18 @@ public sealed class ClientConfig
     /// <summary>Delete received messages older than this many days (0 = keep, only <see cref="HistoryKeep"/> limits).</summary>
     public int HistoryDays { get; init; } = 90;
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
+    /// <summary>false: the user cannot end the client (no "Exit" in the menu, autostart not switchable).</summary>
+    public bool AllowExit { get; init; } = true;
+
+    /// <summary>Server and port the client actually connects to ("name:port" in server wins over port).</summary>
+    public (string Host, int Port) Endpoint
+    {
+        get
+        {
+            try { var (h, p) = Net.SplitHostPort(Server, Port); return (h.ToLowerInvariant(), p); }
+            catch (FormatException) { return (Server.Trim().ToLowerInvariant(), Port); }
+        }
+    }
 
     public string KeyFile => Path.Combine(DataDir, "client.key");
     public string PinFile => Path.Combine(DataDir, "server.pin");
@@ -65,6 +77,7 @@ public sealed class ClientConfig
             HistoryKeep = Math.Clamp(o.Int("historyKeep", 500), 10, 10000),
             HistoryDays = Math.Clamp(o.Int("historyDays", 90), 0, 3650),
             LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
+            AllowExit = o.Bool("allowExit", true),
         };
     }
 }

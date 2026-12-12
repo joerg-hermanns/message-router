@@ -6,5 +6,6 @@
   "serverFingerprint": "",                // optional: fingerprint of the server key (MessageRouterServer fingerprint); empty = remember on first contact
   "fontSize": 10,
   "centerCritical": true,                 // CRITICAL messages in the middle of the screen
-  "pinTrayIcon": true                     // keep the tray icon visible in the task bar (Windows 11)
+  "pinTrayIcon": true,                    // keep the tray icon visible in the task bar (Windows 11)
+  "allowExit": true                       // false: the user cannot end the client (no "Exit" in the tray menu)
 }

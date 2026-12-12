@@ -8,8 +8,9 @@ namespace MessageRouter.Client;
 
 /// <summary>
 /// Command line setup for software distribution – never shows a window, result via exit code and console output:
-///   MessageRouter.exe --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--scope machine|user]
+///   MessageRouter.exe --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--allow-exit yes|no] [--scope machine|user]
 ///   MessageRouter.exe --autostart on|off [--all-users]
+///   MessageRouter.exe --exit
 /// Both can be combined in one call. Returns null when the arguments contain no setup command (normal start).
 /// </summary>
 internal static class Setup
@@ -21,20 +22,28 @@ internal static class Setup
     public const string Help = """
         MessageRouter.exe – command line setup (no window, result in exit code: 0 ok, 1 usage error, 2 failed)
 
-          --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--scope machine|user]
+          --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--allow-exit yes|no]
+                      [--scope machine|user]
               Set the server. --scope machine (default): MessageRouter.json next to the EXE – applies to all users,
               needs write access to the program folder (software deployment / administrator).
               --scope user: %LOCALAPPDATA%\MessageRouter\client.json of the logged-on user.
               --fingerprint none removes a configured fingerprint.
               --history-days N: delete received messages after N days (default 90, 0 = keep).
+              --allow-exit no: the user cannot end the client (no "Exit" in the tray menu, autostart locked).
           --autostart on|off [--all-users]
               Start automatically at logon for the logged-on user (HKCU\...\Run).
               --all-users: for all users of the computer (HKLM\...\Run, as administrator).
+          --exit
+              End the running client of the logged-on user (e.g. before an update). Waits up to 15 seconds;
+              exit code 2 if a client is still running then.
           --help
         """;
 
     public static bool IsSetup(string[] args) =>
-        args.Any(a => a is "--configure" or "--autostart" or "--help" or "-h" or "/?");
+        args.Any(a => a is "--configure" or "--autostart" or "--exit" or "--help" or "-h" or "/?");
+
+    /// <summary>Set by --exit: every running client of this Windows session ends (Local\ = per session).</summary>
+    public const string ExitEventName = "Local\\MessageRouterClient-Exit";
 
     public static int Run(string[] args)
     {
@@ -43,12 +52,37 @@ internal static class Setup
         {
             if (args.Any(a => a is "--help" or "-h" or "/?")) { Out(Help); return Ok; }
             int rc = Ok;
-            if (args.Contains("--configure")) rc = Configure(args);
+            if (args.Contains("--exit")) rc = ExitRunning();
+            if (rc == Ok && args.Contains("--configure")) rc = Configure(args);
             if (rc == Ok && args.Contains("--autostart")) rc = Autostart(args);
             return rc;
         }
         catch (UsageException ex) { Err($"Error: {ex.Message}\n\n{Help}"); return UsageError; }
         catch (Exception ex) { Err($"Error: {ex.Message}"); return Failed; }
+    }
+
+    private static int ExitRunning()
+    {
+        var me = System.Diagnostics.Process.GetCurrentProcess();
+        bool Others(out int n)
+        {
+            n = System.Diagnostics.Process.GetProcessesByName(me.ProcessName)
+                .Count(p => p.Id != me.Id && p.SessionId == me.SessionId);
+            return n > 0;
+        }
+        if (!Others(out _)) { Out("No client running."); return Ok; }
+        using var ev = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventName);
+        ev.Set();
+        try
+        {
+            var until = DateTime.UtcNow.AddSeconds(15);
+            int n;
+            while (Others(out n) && DateTime.UtcNow < until) Thread.Sleep(200);
+            if (Others(out n)) { Err($"{n} client(s) still running."); return Failed; }
+            Out("Client ended.");
+            return Ok;
+        }
+        finally { ev.Reset(); }
     }
 
     private static int Configure(string[] args)
@@ -57,9 +91,11 @@ internal static class Setup
         var port = Arg(args, "--port");
         var fp = Arg(args, "--fingerprint");
         var days = Arg(args, "--history-days");
+        var allowExit = Arg(args, "--allow-exit");
         var scope = (Arg(args, "--scope") ?? "machine").ToLowerInvariant();
         if (scope is not ("machine" or "user")) throw new UsageException("--scope: machine or user");
-        if (server is null && port is null && fp is null && days is null) throw new UsageException("--configure: specify --server, --port, --fingerprint or --history-days");
+        if (server is null && port is null && fp is null && days is null && allowExit is null)
+            throw new UsageException("--configure: specify --server, --port, --fingerprint, --history-days or --allow-exit");
 
         var values = new Dictionary<string, JsonNode?>();
         if (server != null)
@@ -85,7 +121,19 @@ internal static class Setup
             values["historyDays"] = d;
         }
 
+        if (allowExit != null)
+        {
+            values["allowExit"] = allowExit.Trim().ToLowerInvariant() switch
+            {
+                "yes" or "true" or "on" or "1" => true,
+                "no" or "false" or "off" or "0" => false,
+                _ => throw new UsageException("--allow-exit: yes or no"),
+            };
+        }
+
         var dataDir = Path.GetFullPath(Arg(args, "--data") ?? ClientConfig.DefaultDataDir);
+        var cfgArgs = new[] { "--data", dataDir };
+        var before = ClientConfig.Load(cfgArgs).Endpoint;
         var file = scope == "machine"
             ? Path.Combine(AppContext.BaseDirectory, "MessageRouter.json")
             : Path.Combine(dataDir, "client.json");
@@ -97,8 +145,9 @@ internal static class Setup
         Out($"Configuration written: {file}");
         foreach (var (k, v) in values) Out($"  {k} = {(v is null ? "(removed)" : v.ToJsonString())}");
 
-        // a remembered key of the old server would block the new one: forget it (fingerprint set = pin not used anyway)
-        if (scope == "user" && server != null)
+        // a remembered key of the old server would block the new one: forget it – but only when the server really
+        // changes, so running the installer again keeps the key check (trust on first use happens only once)
+        if (scope == "user" && ClientConfig.Load(cfgArgs).Endpoint != before)
         {
             var pin = Path.Combine(dataDir, "server.pin");
             if (File.Exists(pin)) { File.Delete(pin); Out("  remembered server key deleted (will be accepted again on the next start)"); }

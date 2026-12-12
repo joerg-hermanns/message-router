@@ -1,0 +1,10 @@
+{
+  "server": "messagerouter.example.local",
+  "port": 47800,
+  "fingerprint": "",
+  "historyDays": null,
+  "allowExit": true,
+  "installDir": "%LOCALAPPDATA%\\Programs\\MessageRouter",
+  "autostart": true,
+  "start": true
+}

@@ -32,6 +32,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 | `MessageRouterServer.exe` | the server – Windows service with a web admin (HTTPS) and a command line |
 | `MessageRouter.exe` | the client – one portable EXE, no installation, no administrator rights, runs in the tray |
 | `install-server.ps1` | installs / updates / removes the server as Windows service |
+| `install-client.cmd` / `.ps1` / `.json` | installs / updates the client for the logged-on user (no administrator rights) |
 | `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
 | `send-popup.ps1` | script for MailRouter Executor: turns a mail into a pop-up message |
 | `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
@@ -233,7 +234,7 @@ pointing to the server, or configure another name (`"server": "…"` in the clie
 ## Clients
 
 `MessageRouter.exe` is started from any folder – a share, `C:\Tools`, the user's desktop. It needs no installation
-and no administrator rights, appears in the notification area (tray) and registers with the server as the logged-on
+(but there is an [installer per user](#client-installer-per-user)) and no administrator rights, appears in the notification area (tray) and registers with the server as the logged-on
 user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOMAIN` or `user@COMPUTER`).
 
 - **Settings**: `MessageRouter.json` next to the EXE (company default), overridden per user by
@@ -248,7 +249,8 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
     "centerCritical": true,      // CRITICAL in the middle of the screen
     "pinTrayIcon": true,         // keep the tray icon visible in the task bar (Windows 11)
     "historyDays": 90,           // delete received messages older than this (0 = keep)
-    "historyKeep": 500           // and keep at most this many
+    "historyKeep": 500,          // and keep at most this many
+    "allowExit": true            // false: the user cannot end the client
   }
   ```
 - **Message history**: the tray menu *Message history* lists the received messages of the user. Messages older than
@@ -265,7 +267,12 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   (`IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`), so it does not disappear in the `^` overflow.
   Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
 - **Tray menu**: status, *Message history* (all received messages), *About* (UPN, port, addresses, key
-  fingerprints), *Reconnect*, *Exit*.
+  fingerprints), *Reconnect*, *Start with Windows*, *Exit*.
+- **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
+  autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
+  This is a lock for the menu, not a security boundary: the user owns the process and can still end it in Task
+  Manager, and can edit `client.json` – for a hard lock put `MessageRouter.json` and the EXE into a folder users cannot
+  change (e.g. `C:\Program Files`, set up as administrator) and leave `allowExit` out of `client.json`.
 - **Pop-up**: subject in the title bar; sender, time, severity icon (LOW blue *i*, MEDIUM yellow *!*, HIGH orange
   triangle, CRITICAL red octagon); text; countdown (stops while the mouse is over the window) and **Confirm**.
   Display time 0 = stays until the user confirms. Closing with × counts as confirming. Confirming on one computer
@@ -287,6 +294,10 @@ MessageRouter.exe --configure --server messagerouter.hego.intra --port 47800 --f
 MessageRouter.exe --configure --scope user --server messagerouter.hego.intra --port 47800
 # keep the message history for 30 days (0 = keep)
 MessageRouter.exe --configure --history-days 30
+# the user cannot end the client (no "Exit" in the tray menu)
+MessageRouter.exe --configure --allow-exit no
+# end the running client of the logged-on user (before an update) – also when allowExit is false
+MessageRouter.exe --exit
 
 # start automatically at logon – for the logged-on user (HKCU) / for all users (HKLM, as administrator)
 MessageRouter.exe --autostart on
@@ -298,10 +309,53 @@ Start-Process "C:\Program Files\MessageRouter\MessageRouter.exe" -Wait -Argument
 ```
 
 `--fingerprint` is optional (without it the client trusts the server key on first contact and remembers it);
-`--fingerprint none` removes it. Values not given are kept. `--autostart` registers the path of the EXE that is called
+`--fingerprint none` removes it. With `--scope user` the remembered server key is forgotten only when server or port
+really change. Values not given are kept. `--autostart` registers the path of the EXE that is called
 – call it from where the client stays. A running client uses new settings after its next start. Software
 distribution usually runs as SYSTEM: use `--scope machine` (default) and `--all-users` there – `--scope user` and
 `--autostart on` without `--all-users` act on the account that runs the call.
+
+### Client installer per user
+
+`dist` contains an installer that needs **no administrator rights** and can be run again at any time – it installs
+the version lying next to it and starts it:
+
+| File | |
+|---|---|
+| `install-client.cmd` | double-click, or call it from the software deployment / logon script **in the user's context** |
+| `install-client.ps1` | the installer (called by the `.cmd`) |
+| `install-client.json` | server, port and options – edit before distributing |
+| `MessageRouter.exe` | the client that gets installed |
+
+```json
+{
+  "server": "messagerouter.hego.intra",
+  "port": 47800,
+  "fingerprint": "",
+  "historyDays": null,
+  "allowExit": true,
+  "installDir": "%LOCALAPPDATA%\\Programs\\MessageRouter",
+  "autostart": true,
+  "start": true
+}
+```
+
+`fingerprint` empty = remember the server key on first contact; `historyDays` null = default (90); `allowExit` false
+= the user cannot end the client (autostart is then always on); `installDir` must be writable by the user.
+
+What it does, every time:
+1. ends the running client of the user (`MessageRouter.exe --exit`, clean – the tray icon disappears; after 15 seconds
+   or for older versions: forced),
+2. copies `MessageRouter.exe` to `installDir` (default `%LOCALAPPDATA%\Programs\MessageRouter`),
+3. writes server, port, fingerprint, `historyDays` and `allowExit` into `%LOCALAPPDATA%\MessageRouter\client.json` –
+   the remembered server key stays unless the server changes,
+4. switches the autostart at logon on or off (`HKCU\…\Run`, pointing to the installed EXE),
+5. starts the client.
+
+Exit code 0 = ok, 1 = error (message in the console). Started by double-click, the window stays open at the end.
+Remove: `install-client.cmd -Uninstall` (ends the client, removes autostart and program folder; the user data in
+`%LOCALAPPDATA%\MessageRouter` stays). AppLocker / Software Restriction Policies must allow programs from
+`installDir` – otherwise install as administrator to `C:\Program Files` (see above).
 
 **Firewall on the clients:** the client sends a heartbeat to the server every 25 seconds. Windows' firewall keeps the
 answer path for this UDP flow open, so messages from the server get through **without an inbound rule** and without

@@ -21,6 +21,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly TrayPromoter? _promoter;
     private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
     private ConnState _lastState = ConnState.Connecting;
+    private readonly EventWaitHandle _exitEvent = new(false, EventResetMode.ManualReset, Setup.ExitEventName);
+    private readonly RegisteredWaitHandle _exitWait;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "MessageRouter";
 
@@ -35,7 +37,13 @@ internal sealed class TrayApp : ApplicationContext
 
         _statusItem = new ToolStripMenuItem("connecting …") { Enabled = false };
         _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled() };
-        if (Setup.MachineAutostart() != null)
+        if (!cfg.AllowExit)
+        {
+            // set by the administrator (allowExit: false) – the client must keep running and start at logon
+            _autostartItem.Enabled = false;
+            _autostartItem.ToolTipText = "set by your administrator";
+        }
+        else if (Setup.MachineAutostart() != null)
         {
             // started for all users by the administrator – not switchable per user
             _autostartItem.Checked = true;
@@ -49,11 +57,20 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add("About …", null, (_, _) => ShowInfo());
         menu.Items.Add("Reconnect", null, (_, _) => _core.Reconnect());
         menu.Items.Add(_autostartItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        if (cfg.AllowExit)
+        {
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        }
 
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => ShowHistory();
+        // MessageRouter.exe --exit (installer / update): end cleanly, so no orphaned tray icon stays behind
+        _exitWait = ThreadPool.RegisterWaitForSingleObject(_exitEvent, (_, _) =>
+        {
+            _log.Info("Exit requested (--exit)");
+            try { _invoker.BeginInvoke(ExitThread); } catch (InvalidOperationException) { }
+        }, null, Timeout.Infinite, true);
         if (cfg.PinTrayIcon) _promoter = new TrayPromoter(log);
         _pruneTimer.Tick += (_, _) =>
         {
@@ -198,6 +215,8 @@ internal sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         foreach (var p in _popups.ToList()) { p.ClosedWith -= OnPopupClosed; p.Close(); }
+        _exitWait.Unregister(null);
+        _exitEvent.Dispose();
         _alarm.Dispose();
         _promoter?.Dispose();
         _pruneTimer.Dispose();

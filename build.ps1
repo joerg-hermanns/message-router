@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds the three EXE files into .\dist (self-contained, no installed .NET needed on the target machines).
 .EXAMPLE
@@ -26,6 +26,9 @@ Get-ChildItem (Join-Path $Out 'tmp') -Filter *.exe | Move-Item -Destination $Out
 Remove-Item -Recurse -Force (Join-Path $Out 'tmp')
 Copy-Item (Join-Path $PSScriptRoot 'executor\send-popup.ps1') $Out
 Copy-Item (Join-Path $PSScriptRoot 'install-server.ps1') $Out
+Copy-Item (Join-Path $PSScriptRoot 'install-client.ps1') $Out
+Copy-Item (Join-Path $PSScriptRoot 'install-client.cmd') $Out
+Copy-Item (Join-Path $PSScriptRoot 'examples\install-client.json') $Out
 Copy-Item (Join-Path $PSScriptRoot 'examples\MessageRouter.json') $Out
 Copy-Item (Join-Path $PSScriptRoot 'examples\mrsend.json') $Out
 Get-ChildItem $Out | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
