@@ -12,11 +12,11 @@
     Werte (jeweils die erste vorhandene Quelle gewinnt):
       Empfänger    -To        | params.to        | MRX_PARAM_TO          (Pflicht: UPN und/oder @Gruppe, mit , oder ; getrennt)
       Betreff      -Title     | params.title     | Betreff der Mail
-      Text         -Text      | params.text      | Text der Mail (mail.body)
+      Text         -Text      | params.text      | Feld "Message" der Regel | Text der Mail (mail.body)
       Schweregrad  -Severity  | params.severity  | LOW              (LOW, MEDIUM, HIGH, CRITICAL)
       Anzeigedauer -Timeout   | params.timeout   | 0                (Sekunden; 0 = bis der Benutzer bestätigt)
       Absender     -From      | params.from      | Absender der Mail (Name <Adresse>)
-      Format       -Format    | params.format    | "markup" bei eigenem Text, sonst "plain" (Mailtext unformatiert)
+      Format       -Format    | params.format    | "markup" bei eigenem Text / Message, sonst "plain" (Mailtext unformatiert)
       Warten       -Wait      | params.wait      | 0                (Sekunden warten, bis die Nachricht angekommen ist)
       Kopfzeilen   -MailHeader | params.mail_header | false         (Von / Empfangen / Betreff über den Mailtext setzen)
 
@@ -31,6 +31,8 @@
       {"params": {"to": "@it", "severity": "HIGH", "timeout": "0"}}
       {"params": {"to": "max.mustermann@hego.de", "title": "Neue Bestellung {searchregex1}",
                   "text": "**Bestellung eingegangen**\nKunde: {sender}\nBetreff: {subject}", "severity": "MEDIUM", "timeout": "120"}}
+    Statt params.text geht auch das Feld "Message" der Executor-Aktion in MailRouter (mehrzeilig, mit Platzhaltern) -
+    dann reicht im Extra JSON {"params": {"to": "@it"}}.
 
     mrsend.exe wird gesucht: -MrSend, Umgebungsvariable MR_SEND, neben diesem Skript, im Unterordner "MessageRouter"
     von %ProgramFiles%, im PATH. Server und Sender-Name stehen am einfachsten in mrsend.json neben mrsend.exe.
@@ -98,13 +100,14 @@ if (-not $to) {
     exit 1
 }
 
-$ownText = Get-Value $Text (Get-Param 'text')
+# own text: -Text / params.text, else the "Message" field of the MailRouter rule (placeholders already filled in)
+$ownText = Get-Value $Text (Get-Param 'text') $mail.message $env:MRX_MESSAGE
 $mailSender = Get-Value $mail.sender $env:MRX_SENDER
 $mailSenderName = Get-Value $mail.sender_name $env:MRX_SENDER_NAME
 $fromDefault = if ($mailSender) { if ($mailSenderName -and $mailSenderName -ne $mailSender) { "$mailSenderName <$mailSender>" } else { $mailSender } } else { '' }
 
 $title = Get-Value $Title (Get-Param 'title') $mail.subject $env:MRX_SUBJECT
-$body = Get-Value $ownText $mail.body $env:MRX_MESSAGE
+$body = Get-Value $ownText $mail.body
 $format = Get-Value $Format (Get-Param 'format') $(if ($ownText) { 'markup' } else { 'plain' })
 if (-not $body) { $body = if ($title) { $title } else { '(kein Text)' } }
 

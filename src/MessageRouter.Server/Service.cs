@@ -58,7 +58,7 @@ internal static class ServiceControl
         return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    public static int Run(string action, string dataDir, string? user, string? password, bool firewall)
+    public static int Run(string action, string dataDir, string? user, string? password, bool firewall, bool start = true)
     {
         if (action != "status" && !IsAdmin())
         {
@@ -76,7 +76,7 @@ internal static class ServiceControl
                 Admin.Init(dataDir, null);
                 var cfg = ServerConfig.Load(dataDir);
                 var bin = $"\"{exe}\" service-run --data \"{dataDir}\"";
-                if (Exists()) Sc("stop", Name);
+                StopAndWait();
                 var args = Exists()
                     ? new List<string> { "config", Name, "binPath=", bin, "start=", "auto" }
                     : new List<string> { "create", Name, "binPath=", bin, "start=", "auto", "DisplayName=", "Message Router" };
@@ -84,29 +84,27 @@ internal static class ServiceControl
                 if (Sc([.. args]) != 0) return 1;
                 Sc("description", Name, "Zentraler Dienst für Popup-Kurznachrichten (Message Router).");
                 Sc("failure", Name, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/60000");
-                if (user != null) Console.WriteLine($"Dienstkonto {user}: es braucht Vollzugriff auf {dataDir}.");
+                if (user != null) GrantDataDir(dataDir, user);
+                // rules of earlier installations (other port) belong to the same program – remove them first
+                Netsh("advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
                 if (firewall)
-                {
-                    Netsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRule(cfg.Port)}");
                     Netsh("advfirewall", "firewall", "add", "rule", $"name={FirewallRule(cfg.Port)}", "dir=in", "action=allow",
                           "protocol=UDP", $"localport={cfg.Port}", $"program={exe}", "enable=yes");
+                if (!start)
+                {
+                    Console.WriteLine($"Dienst '{Name}' installiert (UDP {cfg.Port}), nicht gestartet.");
+                    return 0;
                 }
-                Sc("start", Name);
+                if (Sc("start", Name) != 0) return 1;
                 Console.WriteLine($"Dienst '{Name}' installiert und gestartet (UDP {cfg.Port}).");
                 return 0;
             }
             case "remove":
             {
                 if (!Exists()) { Console.WriteLine("Dienst ist nicht installiert."); return 0; }
-                Sc("stop", Name);
-                Thread.Sleep(1500);
+                StopAndWait();
                 Sc("delete", Name);
-                try
-                {
-                    var cfg = ServerConfig.Load(dataDir);
-                    Netsh("advfirewall", "firewall", "delete", "rule", $"name={FirewallRule(cfg.Port)}");
-                }
-                catch { }
+                Netsh("advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
                 Console.WriteLine("Dienst entfernt. Der Datenordner bleibt erhalten: " + dataDir);
                 return 0;
             }
@@ -135,6 +133,42 @@ internal static class ServiceControl
             default:
                 Console.Error.WriteLine("service install|remove|start|stop|restart|status");
                 return 1;
+        }
+    }
+
+    private static void StopAndWait()
+    {
+        if (!Exists()) return;
+        using var sc = new ServiceController(Name);
+        if (sc.Status == ServiceControllerStatus.Stopped) return;
+        try
+        {
+            if (sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
+            sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ServiceProcess.TimeoutException)
+        {
+            Console.Error.WriteLine($"Dienst ließ sich nicht anhalten: {ex.Message}");
+        }
+    }
+
+    /// <summary>The service account (other than LocalSystem) needs full access to the data folder.</summary>
+    private static void GrantDataDir(string dataDir, string user)
+    {
+        try
+        {
+            var di = new DirectoryInfo(dataDir);
+            var sec = di.GetAccessControl();
+            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new NTAccount(user),
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            di.SetAccessControl(sec);
+            Console.WriteLine($"Dienstkonto {user}: Vollzugriff auf {dataDir} erteilt.");
+        }
+        catch (Exception ex) when (ex is IdentityNotMappedException or UnauthorizedAccessException or IOException)
+        {
+            Console.Error.WriteLine($"Rechte für {user} auf {dataDir} nicht gesetzt ({ex.Message}) – bitte von Hand erteilen.");
         }
     }
 

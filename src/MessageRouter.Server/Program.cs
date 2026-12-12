@@ -41,7 +41,7 @@ internal static class Cli
 
         MessageRouterServer init [--port N]             Datenordner, Konfiguration, Server-Schlüssel anlegen
         MessageRouterServer run                         im Vordergrund starten (Test; Strg+C beendet)
-        MessageRouterServer service install [--user KONTO [--password PW]] [--no-firewall]
+        MessageRouterServer service install [--user KONTO [--password PW]] [--no-firewall] [--no-start]
         MessageRouterServer service remove|start|stop|restart|status
         MessageRouterServer fingerprint                 Fingerprint des Server-Schlüssels
         MessageRouterServer set-port N                  UDP-Port ändern (danach: service install erneut, wegen Firewall)
@@ -103,7 +103,8 @@ internal static class Cli
                     var user = Take(args, "--user");
                     var pw = Take(args, "--password");
                     bool fw = !Flag(args, "--no-firewall");
-                    return ServiceControl.Run(args[1], dataDir, user, pw, fw);
+                    bool start = !Flag(args, "--no-start");
+                    return ServiceControl.Run(args[1], dataDir, user, pw, fw, start);
                 }
 
                 case "fingerprint":

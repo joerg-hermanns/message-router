@@ -30,6 +30,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 |---|---|
 | `MessageRouterServer.exe` | the server – Windows service, administration on the command line |
 | `MessageRouter.exe` | the client – one portable EXE, no installation, no administrator rights, runs in the tray |
+| `install-server.ps1` | installs / updates / removes the server as Windows service |
 | `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
 | `send-popup.ps1` | script for MailRouter Executor: turns a mail into a pop-up message |
 | `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
@@ -42,21 +43,38 @@ The user interface and messages are in German.
 Requirements: Windows Server 2016 or newer (or Windows 10/11), 64 bit, an administrator account; UDP port **47800**
 (configurable) reachable from the clients.
 
-1. Copy `MessageRouterServer.exe` to a folder only administrators can change, e.g. `C:\Program Files\MessageRouter`
-   (the service runs this file as LocalSystem).
-2. In a PowerShell **as administrator**:
+1. Copy the contents of `dist` (at least `MessageRouterServer.exe` and `install-server.ps1`) to any folder on the
+   server, e.g. `C:\Temp\MessageRouter`. If it came as a download / ZIP: `Get-ChildItem C:\Temp\MessageRouter | Unblock-File`.
+2. In a PowerShell **as administrator** (without, the script asks for elevation via UAC):
 
    ```powershell
-   cd "C:\Program Files\MessageRouter"
-   .\MessageRouterServer.exe service install
+   cd C:\Temp\MessageRouter
+   powershell -ExecutionPolicy Bypass -File .\install-server.ps1
    ```
 
-   This creates the data folder `C:\ProgramData\MessageRouter` (access for Administrators and SYSTEM only) with
-   `server.json`, `groups.json`, the server key (`server.key`, protected with DPAPI for this machine) and the
-   database, installs the service **MessageRouter** (automatic start, restart after a crash), opens UDP 47800 in the
-   Windows firewall for this program and starts it. Options: `--user KONTO [--password PW]` (service account instead
-   of LocalSystem – give it full access to the data folder), `--no-firewall`, `--data D:\MessageRouter`.
-3. Note the fingerprint (`.\MessageRouterServer.exe fingerprint`) – clients can pin it (see below).
+   The script copies the program to `C:\Program Files\MessageRouter` (only administrators can change it – the
+   service runs this file), creates the data folder `C:\ProgramData\MessageRouter` (access for Administrators and
+   SYSTEM only) with `server.json`, `groups.json`, the server key (`server.key`, DPAPI for this machine) and the
+   database, installs the service **MessageRouter** (automatic start, restart after a crash), opens the UDP port in
+   the Windows firewall for this program, starts the service and prints port, fingerprint and the next steps.
+3. Note the fingerprint – clients can pin it (see below). Later: `MessageRouterServer fingerprint`.
+
+| Option of `install-server.ps1` | Meaning |
+|---|---|
+| `-Port 5000` | other UDP port (default 47800; kept on updates if not given) |
+| `-VirtualAccount` | run as the virtual account `NT SERVICE\MessageRouter` instead of LocalSystem (gets full access to the data folder) |
+| `-User DOMAIN\account -Credential (Get-Credential)` | run under your own service account |
+| `-SoundFile D:\alarm.wav` | set the alarm sound for CRITICAL messages right away |
+| `-InstallDir`, `-DataDir` | other program / data folder |
+| `-NoFirewall` / `-NoStart` | no firewall rule / do not start the service yet |
+| `-Uninstall` [`-RemoveData`] | remove service, firewall rule and program folder (and the data: key, approvals, history) |
+
+**Update:** run `install-server.ps1` from the folder with the new `MessageRouterServer.exe` again – it stops the
+service, replaces the program and starts it again; configuration, key, approvals and history are kept.
+
+Without the script: copy the EXE to `C:\Program Files\MessageRouter` and run
+`.\MessageRouterServer.exe service install [--user KONTO [--password PW]] [--no-firewall] [--no-start] [--data DIR]`
+there as administrator.
 
 | Path | Content |
 |---|---|
@@ -86,8 +104,7 @@ Requirements: Windows Server 2016 or newer (or Windows 10/11), 64 bit, an admini
 **Multi-homed server:** the server answers from the address Windows chooses for the route back. If the server has
 several addresses in the clients' networks, set `listen` to the address the DNS name points to.
 
-Update: `service stop`, replace the EXE, `service start` – data and approvals stay. Uninstall: `service remove`, then
-delete the program and the data folder.
+Uninstall: `install-server.ps1 -Uninstall` (keeps the data folder) or `-Uninstall -RemoveData`.
 
 ## DNS
 
@@ -218,7 +235,8 @@ Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTe
 
 [`executor/send-popup.ps1`](executor/send-popup.ps1) turns a mail that MailRouter hands to
 [MailRouter Executor](https://github.com/joerg-hermanns/mailrouter-executor) into a pop-up – subject → title bar,
-mail text → message (multi-line, unchanged), or a text of your own from the rule.
+mail text → message (multi-line, unchanged), or a text of your own from the rule – most simply the **Message**
+field of the rule's executor action.
 
 1. Copy `mrsend.exe` and `mrsend.json` to `C:\Program Files\MessageRouter` on the executor machine and set
    `server` (and a `name`, e.g. `mailrouter-executor`) in `mrsend.json`.
@@ -245,6 +263,9 @@ mail text → message (multi-line, unchanged), or a text of your own from the ru
                "text": "**Neue Bestellung**\nKunde: {sender}\nBetreff: {subject}", "severity": "MEDIUM", "timeout": "300"}}
    ```
 
+   Or put the pop-up text into the **Message** field of the executor action (multi-line, MailRouter placeholders
+   work) – then `{"params": {"to": "@it"}}` is enough; the title is the mail's subject unless `title` is set.
+
 5. The first mail registers the sender (the account of the executor service, usually LocalSystem): the job fails with
    exit code 3 and the ID is in its output / MailRouter's log. Run `MessageRouterServer approve <ID>` on the server –
    all further mails are sent.
@@ -253,11 +274,11 @@ mail text → message (multi-line, unchanged), or a text of your own from the ru
 |---|---|---|
 | `to` | – (required) | UPN(s) and/or `@group` |
 | `title` | subject of the mail | title bar of the pop-up |
-| `text` | text of the mail | own text instead (MailRouter placeholders work; formatting `markup`) |
+| `text` | the rule's **Message**, else the text of the mail | own text instead (MailRouter placeholders work; formatting `markup`) |
 | `severity` | `LOW` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
 | `timeout` | `0` | display seconds, 0 = until confirmed |
 | `from` | sender of the mail | name in the pop-up |
-| `format` | `plain` for the mail text, `markup` for `text` | |
+| `format` | `plain` for the mail text, `markup` for `text` / Message | |
 | `mail_header` | `false` | `true`: "Von / Empfangen / Betreff" above the mail text |
 | `wait` | `0` | seconds to wait for delivery – the rule fails (exit 4) if nobody received it |
 
