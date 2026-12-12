@@ -252,3 +252,24 @@ public class ConfigTextTests
         finally { Directory.Delete(dir, true); }
     }
 }
+
+public class FileLogTests
+{
+    [Fact]
+    public void RotatesAtLimitAndKeepsOneOldFile()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"mr-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "client.log");
+            var log = new FileLog(path, LogLevel.Info, 10_000, 1);
+            var line = new string('x', 200);
+            for (int i = 0; i < 500; i++) log.Info(line);   // ~110 KB in total
+            Assert.True(new FileInfo(path).Length <= 10_000 + 300);
+            Assert.True(File.Exists(path + ".1"));
+            Assert.False(File.Exists(path + ".2"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}

@@ -21,6 +21,8 @@ public sealed class ClientConfig
     /// <summary>Delete received messages older than this many days (0 = keep, only <see cref="HistoryKeep"/> limits).</summary>
     public int HistoryDays { get; init; } = 90;
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
+    /// <summary>client.log is renamed to client.log.1 (the one older file kept) when it reaches this size.</summary>
+    public int LogMaxSizeMb { get; init; } = 16;
     /// <summary>false: the user cannot end the client (no "Exit" in the menu, autostart not switchable).</summary>
     public bool AllowExit { get; init; } = true;
 
@@ -78,6 +80,7 @@ public sealed class ClientConfig
             HistoryDays = Math.Clamp(o.Int("historyDays", 90), 0, 3650),
             LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
             AllowExit = o.Bool("allowExit", true),
+            LogMaxSizeMb = Math.Clamp(o.Int("logMaxSizeMb", 16), 1, 1024),
         };
     }
 }

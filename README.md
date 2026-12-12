@@ -250,7 +250,8 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
     "pinTrayIcon": true,         // keep the tray icon visible in the task bar (Windows 11)
     "historyDays": 90,           // delete received messages older than this (0 = keep)
     "historyKeep": 500,          // and keep at most this many
-    "allowExit": true            // false: the user cannot end the client
+    "allowExit": true,           // false: the user cannot end the client
+    "logMaxSizeMb": 16           // client.log at most 16 MB, then renamed to client.log.1 (one older file kept)
   }
   ```
 - **Message history**: the tray menu *Message history* lists the received messages of the user. Messages older than
@@ -609,4 +610,5 @@ interface – registration, approval, sending to groups, delivery, retries, ackn
 | web admin: certificate warning | self-signed certificate – compare the thumbprint, or configure a PKI certificate (`web.certificate`) |
 | web admin not reachable | TCP 47843 blocked, or the web admin could not start (`server.log`, e.g. port in use) |
 
-Logs: server `C:\ProgramData\MessageRouter\server.log`, client `%LOCALAPPDATA%\MessageRouter\client.log`.
+Logs: server `C:\ProgramData\MessageRouter\server.log`, client `%LOCALAPPDATA%\MessageRouter\client.log` (at most
+`logMaxSizeMb`, default 16 MB, plus the previous file `client.log.1`).

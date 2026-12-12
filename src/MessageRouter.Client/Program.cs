@@ -31,7 +31,8 @@ internal static class Program
         using var mutex = new Mutex(true, $"Local\\MessageRouterClient-{hash}", out bool first);
         if (!first) return 0;
 
-        var log = new FileLog(cfg.LogFile, cfg.LogLevel, 2 * 1024 * 1024, 2);
+        try { File.Delete(cfg.LogFile + ".2"); } catch (IOException) { }   // left over from versions that kept two old files
+        var log = new FileLog(cfg.LogFile, cfg.LogLevel, cfg.LogMaxSizeMb * 1024L * 1024, 1);
         log.Info($"Start – {Identity.CurrentUpn()} on {Identity.Machine}, server {cfg.Server} (default port {cfg.Port})");
         Application.ThreadException += (_, e) => log.Error($"UI error: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error($"Error: {e.ExceptionObject}");
