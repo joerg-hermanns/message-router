@@ -1,0 +1,63 @@
+using System.Text.Json.Nodes;
+using MessageRouter.Shared;
+
+namespace MessageRouter.Client;
+
+/// <summary>
+/// Settings in layers: built-in defaults ← MessageRouter.json next to the EXE (company default, e.g. on a share)
+/// ← %LOCALAPPDATA%\MessageRouter\client.json (per user) ← command line.
+/// </summary>
+public sealed class ClientConfig
+{
+    public string DataDir { get; init; } = "";
+    public string Server { get; init; } = Protocol.DefaultServerName;
+    public int Port { get; init; } = Protocol.DefaultPort;
+    public string? ServerFingerprint { get; init; }
+    public float FontSize { get; init; } = 10f;
+    public bool CenterCritical { get; init; } = true;
+    public int HistoryKeep { get; init; } = 500;
+    public LogLevel LogLevel { get; init; } = LogLevel.Info;
+
+    public string KeyFile => Path.Combine(DataDir, "client.key");
+    public string PinFile => Path.Combine(DataDir, "server.pin");
+    public string HistoryFile => Path.Combine(DataDir, "history.json");
+    public string OutboxFile => Path.Combine(DataDir, "outbox.json");
+    public string LogFile => Path.Combine(DataDir, "client.log");
+    public string SoundBase => Path.Combine(DataDir, "alarm");
+
+    public static string DefaultDataDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MessageRouter");
+
+    public static ClientConfig Load(string[] args)
+    {
+        string? Arg(string name)
+        {
+            int i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        var dataDir = Path.GetFullPath(Arg("--data") ?? DefaultDataDir);
+        Directory.CreateDirectory(dataDir);
+        var exeDir = AppContext.BaseDirectory;
+        var layers = new List<JsonObject?>
+        {
+            JsonConfig.Load(Path.Combine(exeDir, "MessageRouter.json")),
+            JsonConfig.Load(Path.Combine(dataDir, "client.json")),
+        };
+        if (Arg("--config") is { } extra) layers.Add(JsonConfig.Load(extra) ?? throw new FileNotFoundException(extra));
+        var o = JsonConfig.Merge([.. layers]);
+        if (Arg("--server") is { } srv) o["server"] = srv;
+
+        return new ClientConfig
+        {
+            DataDir = dataDir,
+            Server = o.Str("server", Protocol.DefaultServerName)!,
+            Port = o.Int("port", Protocol.DefaultPort),
+            ServerFingerprint = o.Str("serverFingerprint"),
+            FontSize = Math.Clamp(o.Int("fontSize", 10), 7, 24),
+            CenterCritical = o.Bool("centerCritical", true),
+            HistoryKeep = Math.Clamp(o.Int("historyKeep", 500), 10, 10000),
+            LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
+        };
+    }
+}

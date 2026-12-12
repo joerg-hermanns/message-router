@@ -1,0 +1,368 @@
+# Message Router
+
+A small **internal pop-up messaging system** for Windows networks: a central server (Windows service) delivers short
+messages to logged-on users – addressed by their **UPN** or as a **@group** – and shows them as a pop-up window,
+like a small mail: subject in the title bar, sender, time, severity icon and formatted multi-line text. Arrival and
+confirmation are recorded per client. Messages are sent with a separate command line tool, for example from
+[MailRouter Executor](https://github.com/joerg-hermanns/mailrouter-executor).
+
+```
+ mrsend.exe / send-popup.ps1                Server (Windows service)                     Clients (portable EXE)
+ (e.g. under MailRouter Executor)           MessageRouterServer.exe                      MessageRouter.exe (tray)
+   send --to @it --title … ──UDP 47800──►   ├─ registrations (approve / reject)  ──UDP──►  pop-up  ─► "Bestätigen"
+                                            ├─ groups.json (@it → UPNs)           ◄─UDP──  received / confirmed
+                                            ├─ history + state per client (SQLite)
+                                            └─ alarm sound for CRITICAL           ──UDP──►  downloaded if changed
+```
+
+> This is a private hobby project – use at your own risk, **no support and no warranty** of any kind. Security
+> vulnerabilities please report privately (see [SECURITY.md](SECURITY.md)). Messages can reach every user of your
+> network: approve only clients and senders you know, and keep the server's data folder private.
+
+**Contents:** [Components](#components) · [Server](#server-installation) · [DNS](#dns) · [Clients](#clients) ·
+[Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Server commands](#server-commands) ·
+[Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
+
+## Components
+
+| File | Purpose |
+|---|---|
+| `MessageRouterServer.exe` | the server – Windows service, administration on the command line |
+| `MessageRouter.exe` | the client – one portable EXE, no installation, no administrator rights, runs in the tray |
+| `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
+| `send-popup.ps1` | script for MailRouter Executor: turns a mail into a pop-up message |
+| `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
+
+All three EXE files are self-contained (.NET 10 included) – nothing has to be installed on servers or clients.
+The user interface and messages are in German.
+
+## Server installation
+
+Requirements: Windows Server 2016 or newer (or Windows 10/11), 64 bit, an administrator account; UDP port **47800**
+(configurable) reachable from the clients.
+
+1. Copy `MessageRouterServer.exe` to a folder only administrators can change, e.g. `C:\Program Files\MessageRouter`
+   (the service runs this file as LocalSystem).
+2. In a PowerShell **as administrator**:
+
+   ```powershell
+   cd "C:\Program Files\MessageRouter"
+   .\MessageRouterServer.exe service install
+   ```
+
+   This creates the data folder `C:\ProgramData\MessageRouter` (access for Administrators and SYSTEM only) with
+   `server.json`, `groups.json`, the server key (`server.key`, protected with DPAPI for this machine) and the
+   database, installs the service **MessageRouter** (automatic start, restart after a crash), opens UDP 47800 in the
+   Windows firewall for this program and starts it. Options: `--user KONTO [--password PW]` (service account instead
+   of LocalSystem – give it full access to the data folder), `--no-firewall`, `--data D:\MessageRouter`.
+3. Note the fingerprint (`.\MessageRouterServer.exe fingerprint`) – clients can pin it (see below).
+
+| Path | Content |
+|---|---|
+| `C:\ProgramData\MessageRouter\server.json` | port, heartbeat, offline queue, history, auto approval, logging |
+| `C:\ProgramData\MessageRouter\groups.json` | groups (applies immediately, no restart) |
+| `C:\ProgramData\MessageRouter\messagerouter.db` | registrations, sessions, history, delivery state (SQLite) |
+| `C:\ProgramData\MessageRouter\server.key` | private key of the server (DPAPI, machine) |
+| `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
+| `C:\ProgramData\MessageRouter\server.log` | log (rotating) |
+
+`server.json` (changes need `service restart`):
+
+```jsonc
+{
+  "listen": "::",              // all addresses IPv4 + IPv6; "0.0.0.0" = IPv4 only; or one address of this server
+  "port": 47800,
+  "heartbeatSeconds": 25,      // clients report every N seconds
+  "offlineAfterSeconds": 0,    // 0 = 3 × heartbeat + 15 s without report → offline
+  "offlineQueueHours": 24,     // messages for users who are offline are delivered when they log on within this time
+  "historyDays": 365,
+  "maxTextLength": 8000,
+  "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
+  "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 }
+}
+```
+
+**Multi-homed server:** the server answers from the address Windows chooses for the route back. If the server has
+several addresses in the clients' networks, set `listen` to the address the DNS name points to.
+
+Update: `service stop`, replace the EXE, `service start` – data and approvals stay. Uninstall: `service remove`, then
+delete the program and the data folder.
+
+## DNS
+
+Clients and senders find the server by a DNS name – by default **`messagerouter`**, which Windows completes with the
+DNS suffix of the computer (e.g. `messagerouter.hego.intra`). Create an **A record** or a **CNAME** with that name
+pointing to the server, or configure another name (`"server": "…"` in the client settings). An IP address
+(`"server": "10.0.0.5"`) and another port (`"server": "messagerouter.hego.intra:5000"`) work as well.
+
+## Clients
+
+`MessageRouter.exe` is started from any folder – a share, `C:\Tools`, the user's desktop. It needs no installation
+and no administrator rights, appears in the notification area (tray) and registers with the server as the logged-on
+user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOMAIN` or `user@COMPUTER`).
+
+- **Settings**: `MessageRouter.json` next to the EXE (company default), overridden per user by
+  `%LOCALAPPDATA%\MessageRouter\client.json`:
+
+  ```jsonc
+  {
+    "server": "messagerouter.hego.intra",
+    "port": 47800,
+    "serverFingerprint": "",     // optional: pin the server key (MessageRouterServer fingerprint)
+    "fontSize": 10,
+    "centerCritical": true       // CRITICAL in the middle of the screen
+  }
+  ```
+- **Data per user** in `%LOCALAPPDATA%\MessageRouter`: the client key (`client.key`, DPAPI for the user), the
+  remembered server key, received messages (`history.json`), the alarm sound and `client.log`.
+- **Several clients on one computer** (several users, Remote Desktop / terminal servers): each one uses its own
+  dynamic UDP port and tells the server about it together with all its IP addresses. The server sends to every
+  address and ignores errors; duplicates are discarded by the client.
+- **Autostart**: tray menu → *Mit Windows starten* (an entry in the user's `Run` key) – or a logon script / GPO.
+- **Tray menu**: status, *Nachrichtenverlauf* (all received messages), *Info* (UPN, port, addresses, key
+  fingerprints), *Neu verbinden*, *Beenden*.
+- **Pop-up**: subject in the title bar; sender, time, severity icon (LOW blue *i*, MEDIUM yellow *!*, HIGH orange
+  triangle, CRITICAL red octagon); text; countdown (stops while the mouse is over the window) and **Bestätigen**.
+  Display time 0 = stays until the user confirms. Closing with × counts as confirming. Confirming on one computer
+  closes the same message on the user's other computers. HIGH and CRITICAL take the focus and flash in the task bar;
+  CRITICAL plays the alarm sound in a loop (*Ton aus* stops it).
+- Command line: `--server NAME[:PORT]`, `--config FILE`, `--data FOLDER`, `--reset-server-key` (forget the
+  remembered server key after the server was set up anew).
+
+**Firewall on the clients:** the client sends a heartbeat to the server every 25 seconds. Windows' firewall keeps the
+answer path for this UDP flow open, so messages from the server get through **without an inbound rule** and without
+administrator rights. If Windows asks whether to allow MessageRouter.exe in the firewall, *Cancel* is fine. Strictly
+filtered networks can add an inbound rule for the program per GPO.
+
+## Approving clients and senders
+
+Every new client key and every new sender is **pending** until an administrator approves it on the server:
+
+```powershell
+.\MessageRouterServer.exe clients pending
+.\MessageRouterServer.exe approve DFBEE47CF465E9D4     # the ID from the list, or the UPN if unambiguous
+.\MessageRouterServer.exe reject  DFBEE47CF465E9D4
+.\MessageRouterServer.exe approve --all-pending
+.\MessageRouterServer.exe delete  DFBEE47CF465E9D4     # forget it – it has to be approved again
+```
+
+The client shows its ID and key fingerprint under *Info*, the send tool prints them – compare them if in doubt.
+A key that later claims another UPN needs a new approval. `autoApprove` in `server.json` approves clients by UPN
+pattern automatically (senders always need an administrator).
+
+```powershell
+.\MessageRouterServer.exe online           # online clients: UPN, computer, online since, last report, port, addresses
+.\MessageRouterServer.exe online --all     # including offline sessions
+```
+
+## Groups
+
+`C:\ProgramData\MessageRouter\groups.json` – changes apply immediately:
+
+```jsonc
+{
+  "it": ["admin1@hego.de", "admin2@hego.de"],
+  "alle": ["*"],                          // patterns match the UPNs of approved clients
+  "vertrieb": ["*@vertrieb.hego.de"],
+  "bereitschaft": ["@it", "chef@hego.de"] // groups may contain groups
+}
+```
+
+Senders address a group as `@it`, a user by UPN, several targets separated by `,` or `;`.
+`.\MessageRouterServer.exe groups` shows every group with its resolved members.
+
+## Sending messages
+
+```powershell
+mrsend send --to @it --title "Wartung heute 18:00" --severity MEDIUM --timeout 120 --text "Zeile 1\nZeile 2"
+mrsend send --to max@hego.de,@bereitschaft --title "Server down" --severity CRITICAL --timeout 0 --text-file meldung.txt
+Get-Content meldung.txt | mrsend send --to @it --title "Info" --text-file -
+mrsend send --message-file nachricht.json          # all fields in one UTF-8 JSON file (best for scripts)
+mrsend status 8d3c32d3cfa13f1f                     # state per recipient and client
+```
+
+| Option | Meaning |
+|---|---|
+| `--to` | UPN and/or `@group`, repeatable or separated by `,` / `;` |
+| `--title` | subject – shown in the title bar of the pop-up |
+| `--text`, `--text-file FILE`, `--text-file -` | the text (UTF-8); `\n` in `--text` is a line break |
+| `--severity` | `LOW` (default), `MEDIUM`, `HIGH`, `CRITICAL` |
+| `--timeout N` | display time in seconds, `0` (default) = until the user confirms |
+| `--from NAME` | sender name shown in the pop-up (default: the sender's registered name) |
+| `--plain` | text without formatting |
+| `--wait N` / `--wait-confirm` | wait up to N seconds until all recipients received (or confirmed) it – exit code 4 if not |
+| `--server`, `--port`, `--fingerprint`, `--name`, `--data`, `--quiet` | connection, sender name, key folder; `--quiet` prints only the message id |
+
+`--message-file` takes `{"to": ["@it"], "title": "…", "text": "Zeile 1\nZeile 2", "severity": "HIGH", "timeout": 0,
+"from": "…", "format": "plain|markup", "wait": 30, "waitConfirm": false}`.
+
+Settings can be put into `mrsend.json` next to `mrsend.exe` (`server`, `port`, `serverFingerprint`, `name`, `dataDir`).
+The sender key lives in `%LOCALAPPDATA%\MessageRouter\sender` of the account that runs it (DPAPI for that account).
+
+**First run:** `mrsend` creates its key, registers and exits with code **3** ("wartet auf Bestätigung … approve
+&lt;ID&gt;"). Approve it on the server once; from then on it sends. Exit codes: 0 ok · 1 wrong call · 2 error / server
+not reachable · 3 sender not approved · 4 not delivered in time (`--wait`).
+
+**Formatting** (format `markup`, the default):
+
+```
+# Heading                 ## smaller heading          ---  (line)
+- bullet  (or * )         **bold**  *italic*  __underlined__  ~~struck~~  `code`
+[red]red[/red]   colours: red, green, blue, orange, gray, purple        \*  = a literal *
+```
+
+Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTextLength`).
+
+## MailRouter Executor
+
+[`executor/send-popup.ps1`](executor/send-popup.ps1) turns a mail that MailRouter hands to
+[MailRouter Executor](https://github.com/joerg-hermanns/mailrouter-executor) into a pop-up – subject → title bar,
+mail text → message (multi-line, unchanged), or a text of your own from the rule.
+
+1. Copy `mrsend.exe` and `mrsend.json` to `C:\Program Files\MessageRouter` on the executor machine and set
+   `server` (and a `name`, e.g. `mailrouter-executor`) in `mrsend.json`.
+2. Copy `send-popup.ps1` to the executor's `scripts` folder (`C:\ProgramData\MailRouterExecutor\scripts`).
+3. In the executor's `config.yaml`:
+
+   ```yaml
+   commands:
+     popup:
+       powershell: scripts/send-popup.ps1
+       args: ["-Json", "{json}"]
+       timeout: 60
+   ```
+
+   and `python -m executor service restart`.
+4. In MailRouter: a rule with the action **executor**, command `popup`, and the rule's Extra JSON, e.g.
+
+   ```json
+   {"params": {"to": "@it", "severity": "HIGH", "timeout": "0"}}
+   ```
+
+   ```json
+   {"params": {"to": "max@hego.de", "title": "Bestellung {searchregex1}",
+               "text": "**Neue Bestellung**\nKunde: {sender}\nBetreff: {subject}", "severity": "MEDIUM", "timeout": "300"}}
+   ```
+
+5. The first mail registers the sender (the account of the executor service, usually LocalSystem): the job fails with
+   exit code 3 and the ID is in its output / MailRouter's log. Run `MessageRouterServer approve <ID>` on the server –
+   all further mails are sent.
+
+| Rule parameter | Default | Meaning |
+|---|---|---|
+| `to` | – (required) | UPN(s) and/or `@group` |
+| `title` | subject of the mail | title bar of the pop-up |
+| `text` | text of the mail | own text instead (MailRouter placeholders work; formatting `markup`) |
+| `severity` | `LOW` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
+| `timeout` | `0` | display seconds, 0 = until confirmed |
+| `from` | sender of the mail | name in the pop-up |
+| `format` | `plain` for the mail text, `markup` for `text` | |
+| `mail_header` | `false` | `true`: "Von / Empfangen / Betreff" above the mail text |
+| `wait` | `0` | seconds to wait for delivery – the rule fails (exit 4) if nobody received it |
+
+The script hands title and text to `mrsend` in a UTF-8 JSON file (`--message-file`), so line breaks, quotes,
+umlauts and characters like `{}` `\` `$` arrive unchanged – Windows PowerShell 5.1 would mangle them as command
+line arguments. It looks for `mrsend.exe` via `-MrSend`, `%MR_SEND%`, next to the script,
+`%ProgramFiles%\MessageRouter` and the `PATH`. Test it by hand:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\send-popup.ps1 -To max@hego.de -Title "Test" -Text "Zeile 1`nZeile 2"
+```
+
+## Alarm sound
+
+CRITICAL messages play an alarm sound in a loop while the pop-up is open. The sound is kept on the server:
+
+```powershell
+.\MessageRouterServer.exe sound set C:\Sounds\alarm.wav      # .wav or .mp3, up to 5 MB
+.\MessageRouterServer.exe sound show
+.\MessageRouterServer.exe sound clear                        # clients use their built-in two-tone alarm
+```
+
+Clients compare the SHA-256 of their copy with the server's at every logon and download it only if it changed.
+
+## Server commands
+
+```powershell
+MessageRouterServer init [--port N]
+MessageRouterServer run                                   # in the foreground (tests; stop the service first)
+MessageRouterServer service install|remove|start|stop|restart|status
+MessageRouterServer fingerprint
+MessageRouterServer set-port N                            # then: service install (firewall rule) and adjust the clients
+MessageRouterServer clients [pending|approved|rejected]
+MessageRouterServer approve|reject <ID|UPN|--all-pending>
+MessageRouterServer delete <ID>
+MessageRouterServer online [--all]
+MessageRouterServer groups
+MessageRouterServer history [--limit N] [--user UPN]      # messages with confirmed / arrived / open per message
+MessageRouterServer show <message id>                     # text, recipients, and per client: sent, arrived, closed (confirmed / timeout)
+MessageRouterServer sound set <file> | clear | show
+```
+
+`--data <folder>` (or `MR_DATA`) selects another data folder. Run the commands as administrator – the data folder is
+readable for administrators only. They work directly on the database; the running service sees approvals at once.
+
+## Security
+
+| Layer | What it does |
+|---|---|
+| **Keys** | Server, every client and every sender own an ECDH P-256 key pair. Private keys are stored with DPAPI (server: machine, client / sender: user account). |
+| **Encryption** | Every packet is encrypted and authenticated with AES-256-GCM. The key of a client/server pair is derived with ECDH + HKDF-SHA256; the header (direction, key id, nonce) is authenticated as well, so packets cannot be changed, forged or reflected. |
+| **Server identity** | Clients remember the server key's fingerprint on first contact and refuse a different key afterwards (warning in the tray); `serverFingerprint` pins it from the start. |
+| **Approval** | New client and sender keys are *pending* until an administrator approves them; a key that claims another identity needs a new approval. Only approved senders may send, only to approved clients' sessions is delivered. |
+| **Replay protection** | Each message carries a random id and a timestamp: ±10 minutes and every id only once. Repeated requests get the cached answer, nothing is executed twice. |
+| **No amplification** | The only unencrypted request (asking for the server key) must be padded to 128 bytes – larger than the answer. |
+| **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
+| **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
+
+Known limits: no forward secrecy (the long-term keys protect all packets – keep `server.key` and the user profiles
+safe); the UPN is reported by the client and **confirmed by the administrator's approval**, not by Kerberos; trust
+on first use means the very first contact should happen in your own network (or pin `serverFingerprint`). UDP
+messages larger than the MTU are fragmented by IP – fine in normal LANs.
+
+## Protocol
+
+UDP, default port 47800. Packets start with `MRT1`, a kind and a direction byte:
+
+| Kind | Content |
+|---|---|
+| `Hello` (1) | client → server, padded to 128 bytes: "what is your key?" |
+| `HelloReply` (2) | server key (SubjectPublicKeyInfo) |
+| `SealedWithKey` (3) | `len, client key, nonce, AES-GCM(JSON)` – registration of a key |
+| `Sealed` (4) | `key id (16), nonce, AES-GCM(JSON)` – everything else |
+| `UnknownKey` (5) | server: "unknown key id" – the client registers again |
+
+The JSON messages (`register`, `heartbeat`, `status`, `deliver`, `received`, `closed`, `dismiss`, `send`,
+`sendResult`, `query`, `queryResult`, `soundGet`, `soundChunk`, `ack`, `bye`) are defined in
+[`src/MessageRouter.Shared/Protocol.cs`](src/MessageRouter.Shared/Protocol.cs). The server repeats a delivery
+(2, 4, 8, 15, then every 30 s) until the client acknowledges it with `received`; `closed` reports confirmation or
+the end of the display time and is repeated by the client until acknowledged, even across restarts.
+
+## Building and tests
+
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+```powershell
+.\build.ps1            # runs the tests, then publishes the three EXE files and the examples into .\dist
+.\build.ps1 -NoTest
+dotnet test tests\MessageRouter.Tests
+```
+
+The tests cover packet encryption, replay protection, formatting, groups and – over real UDP on the loopback
+interface – registration, approval, sending to groups, delivery, retries, acknowledgement and confirmation.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| tray: *Server … nicht erreichbar* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |
+| tray: *wartet auf Bestätigung* | `MessageRouterServer clients pending` → `approve <ID>` |
+| tray: *Server-Schlüssel stimmt nicht* | the server was set up anew (new key) – or someone else answers. If expected: client `--reset-server-key` or set `serverFingerprint` |
+| `mrsend` exit 3 | sender not approved yet (ID in the output) |
+| `mrsend` exit 2, *Uhrzeit weicht ab* in `server.log` | clocks differ by more than 10 minutes |
+| message stays *offen* (`show`) | the user is not online – it is delivered when they log on (within `offlineQueueHours`) |
+| message arrives late | the client was just approved or came online – it reports every 25 s |
+| no sound for CRITICAL | sound muted on the PC, or the file cannot be played (`client.log`) |
+
+Logs: server `C:\ProgramData\MessageRouter\server.log`, client `%LOCALAPPDATA%\MessageRouter\client.log`.

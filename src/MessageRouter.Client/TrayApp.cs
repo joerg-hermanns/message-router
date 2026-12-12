@@ -1,0 +1,191 @@
+using System.Drawing;
+using Microsoft.Win32;
+using MessageRouter.Shared;
+using CloseReason = MessageRouter.Shared.CloseReason;
+
+namespace MessageRouter.Client;
+
+/// <summary>Tray icon with menu, shows popups and keeps them stacked in the lower right corner.</summary>
+internal sealed class TrayApp : ApplicationContext
+{
+    private readonly ClientConfig _cfg;
+    private readonly ILog _log;
+    private readonly LocalStore _store;
+    private readonly ClientCore _core;
+    private readonly NotifyIcon _tray;
+    private readonly ToolStripMenuItem _statusItem, _autostartItem;
+    private readonly List<PopupForm> _popups = [];
+    private readonly AlarmPlayer _alarm;
+    private readonly Control _invoker = new();
+    private HistoryForm? _history;
+    private ConnState _lastState = ConnState.Connecting;
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "MessageRouter";
+
+    public TrayApp(ClientConfig cfg, ILog log)
+    {
+        _cfg = cfg;
+        _log = log;
+        _invoker.CreateControl();
+        _store = new LocalStore(cfg);
+        _core = new ClientCore(cfg, _store, log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
+        _alarm = new AlarmPlayer(() => _core.SoundFile, cfg.DataDir, log);
+
+        _statusItem = new ToolStripMenuItem("verbinde …") { Enabled = false };
+        _autostartItem = new ToolStripMenuItem("Mit Windows starten", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled() };
+        var menu = new ContextMenuStrip();
+        menu.Items.Add(_statusItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Nachrichtenverlauf …", null, (_, _) => ShowHistory());
+        menu.Items.Add("Info …", null, (_, _) => ShowInfo());
+        menu.Items.Add("Neu verbinden", null, (_, _) => _core.Reconnect());
+        menu.Items.Add(_autostartItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Beenden", null, (_, _) => ExitThread());
+
+        _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
+        _tray.DoubleClick += (_, _) => ShowHistory();
+
+        _core.StateChanged += OnStateChanged;
+        _core.MessageArrived += ShowPopup;
+        _core.MessageDismissed += id => _popups.FirstOrDefault(p => p.Entry.MsgId == id)?.CloseWith(CloseReason.Dismissed);
+        _core.Start();
+
+        // messages that were open when the client was closed are shown again
+        foreach (var h in _store.History.Where(h => h.State == "open").Reverse()) ShowPopup(h);
+    }
+
+    private void OnStateChanged()
+    {
+        var st = _core.State;
+        _statusItem.Text = _core.StateText;
+        var tip = $"Message Router – {_core.StateText}";
+        _tray.Text = tip.Length > 63 ? tip[..63] : tip;
+        UpdateIcon();
+        if (st != _lastState)
+        {
+            if (st == ConnState.Pending)
+                _tray.ShowBalloonTip(8000, "Message Router", $"Angemeldet als {_core.Upn}. Der Administrator muss diesen Client noch bestätigen (ID {_core.KeyShortId}).", ToolTipIcon.Info);
+            else if (st == ConnState.Online && _lastState == ConnState.Pending)
+                _tray.ShowBalloonTip(5000, "Message Router", "Der Client wurde bestätigt und empfängt jetzt Nachrichten.", ToolTipIcon.Info);
+            else if (st == ConnState.Rejected)
+                _tray.ShowBalloonTip(8000, "Message Router", "Dieser Client wurde vom Administrator abgelehnt.", ToolTipIcon.Warning);
+            else if (st == ConnState.KeyMismatch)
+                _tray.ShowBalloonTip(15000, "Message Router – Sicherheitswarnung",
+                    "Der Server meldet sich mit einem anderen Schlüssel als bisher. Bitte den Administrator informieren.", ToolTipIcon.Error);
+        }
+        _lastState = st;
+    }
+
+    private void UpdateIcon()
+    {
+        var old = _tray.Icon;
+        _tray.Icon = Art.TrayIcon(_core.State, _popups.Count);
+        old?.Dispose();
+    }
+
+    // ------------------------------------------------------------------------------------------ popups
+    private void ShowPopup(HistoryEntry e)
+    {
+        var existing = _popups.FirstOrDefault(p => p.Entry.MsgId == e.MsgId);
+        if (existing != null) { if (e.Severity >= Severity.High) existing.Activate(); return; }
+        var popup = new PopupForm(e, _cfg.FontSize, (p, _) => _alarm.Stop(p.Entry.MsgId));
+        popup.ClosedWith += OnPopupClosed;
+        _popups.Add(popup);
+        Layout(popup);
+        popup.Show();
+        if (e.Severity == Severity.Critical) _alarm.Start(e.MsgId);
+        UpdateIcon();
+        _log.Info($"Nachricht {e.MsgId} angezeigt ({e.Severity.Upper()}, von {e.From})");
+    }
+
+    private void OnPopupClosed(PopupForm p, string reason)
+    {
+        _popups.Remove(p);
+        _alarm.Stop(p.Entry.MsgId);
+        _core.ReportClosed(p.Entry.MsgId, reason);
+        _log.Info($"Nachricht {p.Entry.MsgId} geschlossen: {reason}");
+        Relayout();
+        UpdateIcon();
+    }
+
+    private void Layout(PopupForm p)
+    {
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        if (p.Entry.Severity == Severity.Critical && _cfg.CenterCritical)
+        {
+            int n = _popups.Count(x => x != p && x.Entry.Severity == Severity.Critical);
+            p.Location = new Point(area.Left + (area.Width - p.Width) / 2 + n * 24, area.Top + (area.Height - p.Height) / 2 + n * 24);
+            return;
+        }
+        // stacked upwards from the lower right corner; if the screen is full, cascade
+        int bottom = area.Bottom - 8;
+        foreach (var other in _popups.Where(x => x != p && x.Visible && !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
+            bottom = Math.Min(bottom, other.Top - 8);
+        int top = bottom - p.Height;
+        if (top < area.Top) top = area.Top + 8 + (_popups.Count % 8) * 24;
+        p.Location = new Point(area.Right - p.Width - 8, top);
+    }
+
+    private void Relayout()
+    {
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        int bottom = area.Bottom - 8;
+        foreach (var p in _popups.Where(x => !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
+        {
+            int top = bottom - p.Height;
+            if (top < area.Top) break;
+            p.Location = new Point(area.Right - p.Width - 8, top);
+            bottom = top - 8;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ menu
+    private void ShowHistory()
+    {
+        if (_history is { IsDisposed: false }) { _history.Activate(); return; }
+        _history = new HistoryForm(_store, _cfg.FontSize);
+        _history.Show();
+    }
+
+    private void ShowInfo()
+    {
+        var text =
+            $"Benutzer (UPN):   {_core.Upn}\n" +
+            $"Rechner:          {_core.Machine}\n" +
+            $"Status:           {_core.StateText}\n" +
+            $"Server:           {_cfg.Server}  ({_core.ServerEndPoint ?? "–"})\n" +
+            $"Eigener UDP-Port: {_core.LocalPort}\n" +
+            $"Adressen:         {string.Join(", ", Net.LocalAddresses())}\n\n" +
+            $"Client-ID:        {_core.KeyShortId}\n" +
+            $"Client-Schlüssel: {_core.KeyFingerprint}\n" +
+            $"Server-Schlüssel: {_core.ServerFingerprint ?? "–"}\n\n" +
+            $"Datenordner:      {_cfg.DataDir}\n" +
+            $"Version:          {Application.ProductVersion}";
+        MessageBox.Show(text, "Message Router – Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static bool AutostartEnabled()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+        return k?.GetValue(RunName) is string s && s.Contains(Environment.ProcessPath!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ToggleAutostart()
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (AutostartEnabled()) k.DeleteValue(RunName, false);
+        else k.SetValue(RunName, $"\"{Environment.ProcessPath}\"");
+        _autostartItem.Checked = AutostartEnabled();
+    }
+
+    protected override void ExitThreadCore()
+    {
+        foreach (var p in _popups.ToList()) { p.ClosedWith -= OnPopupClosed; p.Close(); }
+        _alarm.Dispose();
+        _tray.Visible = false;
+        _tray.Dispose();
+        _core.Dispose();
+        base.ExitThreadCore();
+    }
+}

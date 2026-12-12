@@ -1,0 +1,12 @@
+bin/
+obj/
+dist/
+TestResults/
+*.user
+.vs/
+.vscode/
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pin

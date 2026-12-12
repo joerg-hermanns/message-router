@@ -1,0 +1,123 @@
+using MessageRouter.Server;
+using MessageRouter.Shared;
+using Xunit;
+
+namespace MessageRouter.Tests;
+
+public class MarkupTests
+{
+    [Fact]
+    public void Inline_styles_are_parsed()
+    {
+        var runs = Markup.ParseInline("a **fett** und *kursiv* und __unter__ `co*de` [red]rot[/red] 5 * 3");
+        Assert.Contains(runs, r => r.Text == "fett" && r.Style == Markup.Style.Bold);
+        Assert.Contains(runs, r => r.Text == "kursiv" && r.Style == Markup.Style.Italic);
+        Assert.Contains(runs, r => r.Text == "unter" && r.Style == Markup.Style.Underline);
+        Assert.Contains(runs, r => r.Text == "co*de" && r.Style == Markup.Style.Code);
+        Assert.Contains(runs, r => r.Text == "rot" && r.Color == 1);
+        Assert.EndsWith(" 5 * 3", string.Concat(runs.Select(r => r.Text)));
+    }
+
+    [Fact]
+    public void Blocks_and_plain_text()
+    {
+        var plain = Markup.ToPlain("# Titel\nZeile **zwei**\n- Punkt\n\\*kein kursiv\\*");
+        Assert.Equal("Titel\nZeile zwei\n• Punkt\n*kein kursiv*", plain);
+    }
+
+    [Fact]
+    public void Rtf_escapes_braces_backslashes_and_umlauts()
+    {
+        var rtf = Markup.ToRtf("{x} \\ Grüße", "plain");
+        Assert.Contains(@"\{x\} \\ Gr\u252?\u223?e", rtf);
+        Assert.StartsWith(@"{\rtf1", rtf);
+    }
+}
+
+public class PacketTests
+{
+    [Fact]
+    public void Seal_and_open_roundtrip_and_tamper()
+    {
+        using var client = KeyPair.Create();
+        using var server = KeyPair.Create();
+        var k1 = PacketKeys.Derive(client, server.PublicKey, client.PublicKey, server.PublicKey);
+        var k2 = PacketKeys.Derive(server, client.PublicKey, client.PublicKey, server.PublicKey);
+        Assert.Equal(k1, k2);
+
+        var msg = new SendMsg { To = ["a@b.de"], Text = "Zeile 1\nZeile 2", Title = "Betreff", Severity = Severity.Critical };
+        var packet = PacketCodec.SealWithKey(Direction.ToServer, client.PublicKey, k1, msg.ToBytes());
+        Assert.True(PacketCodec.TryParse(packet, packet.Length, out var p));
+        Assert.Equal(client.KeyId, p.KeyId);
+        var back = ProtoMsg.FromBytes(PacketCodec.Open(p, k2)!) as SendMsg;
+        Assert.NotNull(back);
+        Assert.Equal("Zeile 1\nZeile 2", back!.Text);
+        Assert.Equal(Severity.Critical, back.Severity);
+
+        packet[^20] ^= 1;   // modified ciphertext
+        Assert.True(PacketCodec.TryParse(packet, packet.Length, out var p2));
+        Assert.Null(PacketCodec.Open(p2, k2));
+
+        // direction is authenticated: a packet to the server cannot be reflected to a client
+        var sealedPacket = PacketCodec.Seal(Direction.ToServer, client.KeyId, k1, msg.ToBytes());
+        sealedPacket[5] = (byte)Direction.ToClient;
+        Assert.True(PacketCodec.TryParse(sealedPacket, sealedPacket.Length, out var p3));
+        Assert.Null(PacketCodec.Open(p3, k1));
+    }
+
+    [Fact]
+    public void Replay_guard()
+    {
+        var g = new ReplayGuard();
+        var m = new HeartbeatMsg();
+        Assert.Equal(ReplayResult.Ok, g.Check("k", m));
+        Assert.Equal(ReplayResult.Replay, g.Check("k", m));
+        Assert.Equal(ReplayResult.Ok, g.Check("other", m));
+        var old = new HeartbeatMsg { Ts = Protocol.Now - 3600_000 };
+        Assert.Equal(ReplayResult.ClockSkew, g.Check("k", old));
+    }
+
+    [Fact]
+    public void Hello_must_be_padded()
+    {
+        var h = PacketCodec.Hello();
+        Assert.True(PacketCodec.TryParse(h, h.Length, out _));
+        Assert.False(PacketCodec.TryParse(h, 6, out _));
+    }
+
+    [Theory]
+    [InlineData("messagerouter", "messagerouter", 47800)]
+    [InlineData("messagerouter.hego.intra:5000", "messagerouter.hego.intra", 5000)]
+    [InlineData("10.0.0.5", "10.0.0.5", 47800)]
+    [InlineData("[fd00::5]:4711", "fd00::5", 4711)]
+    [InlineData("fd00::5", "fd00::5", 47800)]
+    public void Host_port(string input, string host, int port) =>
+        Assert.Equal((host, port), Net.SplitHostPort(input, 47800));
+}
+
+public class GroupTests
+{
+    [Fact]
+    public void Resolve_users_groups_patterns_and_cycles()
+    {
+        var dir = Directory.CreateTempSubdirectory("mrtest");
+        var file = Path.Combine(dir.FullName, "groups.json");
+        File.WriteAllText(file, """
+            { // comment
+              "it": ["a@hego.de", "B@hego.de"],
+              "alle": ["*@hego.de"],
+              "loop": ["@loop2", "c@hego.de"],
+              "loop2": ["@loop"],
+            }
+            """);
+        var g = new Groups(file);
+        var known = new[] { "a@hego.de", "b@hego.de", "x@hego.de", "y@other.de" };
+        var r = g.Resolve(["@it", "z@hego.de"], known);
+        Assert.Equal(["a@hego.de", "b@hego.de", "z@hego.de"], r.Users.ToArray());
+        Assert.Equal(3, g.Resolve(["@alle"], known).Users.Count);
+        Assert.Equal(["c@hego.de"], g.Resolve(["@loop"], known).Users.ToArray());
+        Assert.Equal(["@gibtsnicht"], g.Resolve(["@gibtsnicht"], known).UnknownGroups);
+        Assert.Equal(["max"], g.Resolve(["max"], known).Invalid);
+        Assert.Equal(2, g.Resolve(["a@hego.de; b@hego.de"], known).Users.Count);
+    }
+}

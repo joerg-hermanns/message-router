@@ -1,0 +1,8 @@
+{
+  // Settings of mrsend.exe – next to mrsend.exe. Command line options override them.
+  "server": "messagerouter.hego.intra",
+  "port": 47800,
+  "serverFingerprint": "",
+  "name": "mailrouter-executor"           // how this sender appears on the server (clients list) and as default sender name
+  // "dataDir": "C:\\ProgramData\\MessageRouterSend"   // where the sender key is kept (default: %LOCALAPPDATA%\MessageRouter\sender of the account)
+}

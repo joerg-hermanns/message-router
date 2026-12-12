@@ -1,0 +1,99 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using MessageRouter.Shared;
+
+namespace MessageRouter.Server;
+
+public sealed class ServerConfig
+{
+    public string DataDir { get; init; } = "";
+    public IPAddress Listen { get; init; } = IPAddress.IPv6Any;
+    public int Port { get; init; } = Protocol.DefaultPort;
+    public int HeartbeatSeconds { get; init; } = 25;
+    public int OfflineAfterSeconds { get; init; } = 90;
+    public int OfflineQueueHours { get; init; } = 24;
+    public int HistoryDays { get; init; } = 365;
+    public int MaxTextLength { get; init; } = Protocol.MaxTextLength;
+    public List<string> AutoApprove { get; init; } = [];
+    public LogLevel LogLevel { get; init; } = LogLevel.Info;
+    public int LogMaxSizeMb { get; init; } = 5;
+    public int LogKeep { get; init; } = 5;
+
+    public string ConfigFile => Path.Combine(DataDir, "server.json");
+    public string GroupsFile => Path.Combine(DataDir, "groups.json");
+    public string KeyFile => Path.Combine(DataDir, "server.key");
+    public string DbFile => Path.Combine(DataDir, "messagerouter.db");
+    public string SoundDir => Path.Combine(DataDir, "sound");
+    public string LogFile => Path.Combine(DataDir, "server.log");
+
+    public static string DefaultDataDir =>
+        Environment.GetEnvironmentVariable("MR_DATA") is { Length: > 0 } d ? d
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MessageRouter");
+
+    public static ServerConfig Load(string dataDir)
+    {
+        var path = Path.Combine(dataDir, "server.json");
+        var o = JsonConfig.Load(path) ?? new JsonObject();
+        var listenStr = o.Str("listen", "::")!;
+        if (!IPAddress.TryParse(listenStr, out var listen)) throw new InvalidDataException($"server.json: listen '{listenStr}' ist keine IP-Adresse");
+        var log = o["logging"] as JsonObject ?? new JsonObject();
+        var levelStr = log.Str("level", "INFO")!.ToUpperInvariant();
+        var level = levelStr switch
+        {
+            "DEBUG" => LogLevel.Debug,
+            "WARNING" or "WARN" => LogLevel.Warning,
+            "ERROR" or "CRITICAL" => LogLevel.Error,
+            _ => LogLevel.Info,
+        };
+        var cfg = new ServerConfig
+        {
+            DataDir = dataDir,
+            Listen = listen,
+            Port = o.Int("port", Protocol.DefaultPort),
+            HeartbeatSeconds = Math.Clamp(o.Int("heartbeatSeconds", 25), 5, 300),
+            OfflineAfterSeconds = o.Int("offlineAfterSeconds", 0),
+            OfflineQueueHours = Math.Max(0, o.Int("offlineQueueHours", 24)),
+            HistoryDays = Math.Max(1, o.Int("historyDays", 365)),
+            MaxTextLength = Math.Clamp(o.Int("maxTextLength", Protocol.MaxTextLength), 100, 30000),
+            AutoApprove = o.StrList("autoApprove"),
+            LogLevel = level,
+            LogMaxSizeMb = Math.Max(0, log.Int("maxSizeMb", 5)),
+            LogKeep = Math.Max(0, log.Int("keep", 5)),
+        };
+        if (cfg.Port is < 1 or > 65535) throw new InvalidDataException("server.json: port muss zwischen 1 und 65535 liegen");
+        if (cfg.OfflineAfterSeconds <= 0) cfg = cfg.With(offlineAfter: cfg.HeartbeatSeconds * 3 + 15);
+        return cfg;
+    }
+
+    private ServerConfig With(int offlineAfter) => new()
+    {
+        DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
+        OfflineQueueHours = OfflineQueueHours, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
+        LogLevel = LogLevel, LogMaxSizeMb = LogMaxSizeMb, LogKeep = LogKeep,
+    };
+
+    public const string DefaultConfigJson = """
+        {
+          // Message Router server – changes need a restart of the service (MessageRouterServer service restart)
+          "listen": "::",                 // all addresses IPv4 + IPv6; "0.0.0.0" = IPv4 only; or one address of this server
+          "port": 47800,                  // UDP port the clients and senders use
+          "heartbeatSeconds": 25,         // clients report every N seconds (keeps firewall state for the answers alive)
+          "offlineAfterSeconds": 0,       // 0 = 3 × heartbeat + 15 s without report → client offline
+          "offlineQueueHours": 24,        // messages for users that are offline are kept this long and delivered when they come online (0 = only online users)
+          "historyDays": 365,             // messages older than this are deleted from the history
+          "maxTextLength": 8000,          // longest message text in characters
+          "autoApprove": [],              // UPN patterns of clients approved without admin, e.g. ["*@hego.de"] – empty: every client needs "approve"
+          "logging": { "level": "INFO", "maxSizeMb": 5, "keep": 5 }
+        }
+        """;
+
+    public const string DefaultGroupsJson = """
+        {
+          // Groups: name → members. A member is a UPN, a pattern with * (matches the UPNs of approved clients)
+          // or another group "@name". Senders address a group as "@name". Changes apply immediately (no restart).
+          "it": ["admin1@hego.intra", "admin2@hego.intra"],
+          "alle": ["*"],
+          "bereitschaft": ["@it", "chef@hego.intra"]
+        }
+        """;
+}

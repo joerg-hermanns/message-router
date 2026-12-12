@@ -1,0 +1,30 @@
+<#
+.SYNOPSIS
+    Builds the three EXE files into .\dist (self-contained, no installed .NET needed on the target machines).
+.EXAMPLE
+    .\build.ps1            # tests + publish
+    .\build.ps1 -NoTest
+#>
+param([switch]$NoTest, [string]$Out = (Join-Path $PSScriptRoot 'dist'))
+$ErrorActionPreference = 'Stop'
+$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
+if (-not $dotnet -and (Test-Path "$env:USERPROFILE\.dotnet\dotnet.exe")) { $dotnet = "$env:USERPROFILE\.dotnet\dotnet.exe" }
+if (-not $dotnet) { throw '.NET 10 SDK nicht gefunden (https://dotnet.microsoft.com/download)' }
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'; $env:DOTNET_NOLOGO = '1'
+
+if (-not $NoTest) {
+    & $dotnet test (Join-Path $PSScriptRoot 'tests\MessageRouter.Tests') -c Release
+    if ($LASTEXITCODE -ne 0) { throw 'Tests fehlgeschlagen' }
+}
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory $Out | Out-Null
+foreach ($p in 'MessageRouter.Server', 'MessageRouter.Client', 'MessageRouter.Send') {
+    & $dotnet publish (Join-Path $PSScriptRoot "src\$p") -c Release -o (Join-Path $Out 'tmp') -p:DebugType=None
+    if ($LASTEXITCODE -ne 0) { throw "publish $p fehlgeschlagen" }
+}
+Get-ChildItem (Join-Path $Out 'tmp') -Filter *.exe | Move-Item -Destination $Out
+Remove-Item -Recurse -Force (Join-Path $Out 'tmp')
+Copy-Item (Join-Path $PSScriptRoot 'executor\send-popup.ps1') $Out
+Copy-Item (Join-Path $PSScriptRoot 'examples\MessageRouter.json') $Out
+Copy-Item (Join-Path $PSScriptRoot 'examples\mrsend.json') $Out
+Get-ChildItem $Out | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize

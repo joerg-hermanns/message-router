@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MessageRouter.Client/MessageRouter.Client.csproj" />
+    <Project Path="src/MessageRouter.Send/MessageRouter.Send.csproj" />
+    <Project Path="src/MessageRouter.Server/MessageRouter.Server.csproj" />
+    <Project Path="src/MessageRouter.Shared/MessageRouter.Shared.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MessageRouter.Tests/MessageRouter.Tests.csproj" />
+  </Folder>
+</Solution>

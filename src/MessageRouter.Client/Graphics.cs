@@ -1,0 +1,132 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using MessageRouter.Shared;
+
+namespace MessageRouter.Client;
+
+/// <summary>Severity icons and the tray icon, drawn at runtime (no image files needed in the single EXE).</summary>
+internal static class Art
+{
+    public static Color ColorOf(Severity s) => s switch
+    {
+        Severity.Low => Color.FromArgb(0x1E, 0x6F, 0xD9),
+        Severity.Medium => Color.FromArgb(0xE0, 0xA8, 0x00),
+        Severity.High => Color.FromArgb(0xE8, 0x6A, 0x10),
+        _ => Color.FromArgb(0xC6, 0x1C, 0x1C),
+    };
+
+    public static Color TintOf(Severity s) => s switch
+    {
+        Severity.Low => Color.FromArgb(0xEA, 0xF2, 0xFC),
+        Severity.Medium => Color.FromArgb(0xFF, 0xF7, 0xDB),
+        Severity.High => Color.FromArgb(0xFF, 0xEC, 0xDD),
+        _ => Color.FromArgb(0xFD, 0xE3, 0xE3),
+    };
+
+    public static string LabelOf(Severity s) => s switch
+    {
+        Severity.Low => "Info",
+        Severity.Medium => "Hinweis",
+        Severity.High => "Wichtig",
+        _ => "KRITISCH",
+    };
+
+    /// <summary>LOW: blue circle "i" · MEDIUM: yellow circle "!" · HIGH: orange triangle "!" · CRITICAL: red octagon "!".</summary>
+    public static Bitmap SeverityIcon(Severity s, int size)
+    {
+        var bmp = new Bitmap(size, size);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        float m = size * 0.04f, w = size - 2 * m;
+        using var fill = new SolidBrush(ColorOf(s));
+        string glyph = s == Severity.Low ? "i" : "!";
+        switch (s)
+        {
+            case Severity.Low:
+            case Severity.Medium:
+                g.FillEllipse(fill, m, m, w, w);
+                break;
+            case Severity.High:
+            {
+                var pts = new[] { new PointF(size / 2f, m), new PointF(size - m, size - m * 2), new PointF(m, size - m * 2) };
+                using var path = RoundedPolygon(pts, size * 0.08f);
+                g.FillPath(fill, path);
+                break;
+            }
+            default:
+            {
+                var pts = Enumerable.Range(0, 8).Select(i =>
+                {
+                    double a = Math.PI / 8 + i * Math.PI / 4;
+                    return new PointF(size / 2f + (float)Math.Cos(a) * w / 2, size / 2f + (float)Math.Sin(a) * w / 2);
+                }).ToArray();
+                g.FillPolygon(fill, pts);
+                break;
+            }
+        }
+        var textColor = s == Severity.Medium ? Color.FromArgb(0x33, 0x2B, 0x00) : Color.White;
+        using var font = new Font("Segoe UI", size * (s == Severity.High ? 0.42f : 0.52f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var tb = new SolidBrush(textColor);
+        var rect = new RectangleF(0, s == Severity.High ? size * 0.12f : 0, size, size);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(glyph, font, tb, rect, sf);
+        return bmp;
+    }
+
+    private static GraphicsPath RoundedPolygon(PointF[] pts, float r)
+    {
+        var path = new GraphicsPath();
+        path.AddPolygon(pts);
+        return path;
+    }
+
+    /// <summary>Speech bubble with a status dot: green online, yellow waiting, red offline / rejected, gray connecting.</summary>
+    public static Icon TrayIcon(ConnState state, int unread)
+    {
+        int size = 32;
+        using var bmp = new Bitmap(size, size);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = Bubble(new RectangleF(1, 3, 28, 20), 6);
+            using var fill = new SolidBrush(Color.FromArgb(0x1E, 0x4F, 0x9A));
+            g.FillPath(fill, path);
+            using var line = new Pen(Color.White, 2.2f);
+            g.DrawLine(line, 7, 10, 23, 10);
+            g.DrawLine(line, 7, 15, 18, 15);
+            var dot = state switch
+            {
+                ConnState.Online => Color.FromArgb(0x22, 0xB0, 0x45),
+                ConnState.Pending => Color.FromArgb(0xF0, 0xC0, 0x00),
+                ConnState.Connecting => Color.FromArgb(0x99, 0x99, 0x99),
+                _ => Color.FromArgb(0xD0, 0x20, 0x20),
+            };
+            if (unread > 0) dot = Color.FromArgb(0xE8, 0x6A, 0x10);
+            using var db = new SolidBrush(dot);
+            using var ring = new Pen(Color.White, 2f);
+            g.FillEllipse(db, 18, 18, 13, 13);
+            g.DrawEllipse(ring, 18, 18, 13, 13);
+        }
+        var h = bmp.GetHicon();
+        try { return (Icon)Icon.FromHandle(h).Clone(); }
+        finally { DestroyIcon(h); }
+    }
+
+    private static GraphicsPath Bubble(RectangleF r, float rad)
+    {
+        var p = new GraphicsPath();
+        float d = rad * 2;
+        p.AddArc(r.Left, r.Top, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddLine(r.Left + 12, r.Bottom, r.Left + 6, r.Bottom + 6);
+        p.AddLine(r.Left + 6, r.Bottom + 6, r.Left + 7, r.Bottom);
+        p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr h);
+}
