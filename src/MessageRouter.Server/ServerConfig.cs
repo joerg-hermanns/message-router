@@ -19,6 +19,10 @@ public sealed class ServerConfig
     public int ConfirmTimeoutHours { get; init; } = 8;
     /// <summary>Clients (registrations) that have not contacted the server for this many days are deleted (0 = never).</summary>
     public int InactiveClientDays { get; init; } = 90;
+    /// <summary>Folder with MessageRouter.exe for the client update ("" = data folder\update).</summary>
+    public string ClientUpdateFolder { get; init; } = "";
+    /// <summary>Clients download a new version at a random time within this many minutes (spreads the load).</summary>
+    public int ClientUpdateSpreadMinutes { get; init; } = 10;
     public int HistoryDays { get; init; } = 365;
     public int MaxTextLength { get; init; } = Protocol.MaxTextLength;
     public List<string> AutoApprove { get; init; } = [];
@@ -43,6 +47,8 @@ public sealed class ServerConfig
     public string KeyFile => Path.Combine(DataDir, "server.key");
     public string DbFile => Path.Combine(DataDir, "messagerouter.db");
     public string SoundDir => Path.Combine(DataDir, "sound");
+    public string UpdateDir => string.IsNullOrWhiteSpace(ClientUpdateFolder) ? Path.Combine(DataDir, "update")
+                                 : Path.GetFullPath(Environment.ExpandEnvironmentVariables(ClientUpdateFolder), DataDir);
     public string LogFile => Path.Combine(DataDir, "server.log");
     public string AccessFile => Path.Combine(DataDir, "access.txt");
     public string WebCertFile => Path.Combine(DataDir, "web-cert.bin");
@@ -80,6 +86,8 @@ public sealed class ServerConfig
             OfflineQueueHours = Math.Max(0, o.Int("offlineQueueHours", 24)),
             ConfirmTimeoutHours = Math.Clamp(o.Int("confirmTimeoutHours", 8), 0, 24 * 30),
             InactiveClientDays = Math.Clamp(o.Int("inactiveClientDays", 90), 0, 3650),
+            ClientUpdateFolder = o.Str("clientUpdateFolder", "") ?? "",
+            ClientUpdateSpreadMinutes = Math.Clamp(o.Int("clientUpdateSpreadMinutes", 10), 0, 24 * 60),
             HistoryDays = Math.Max(1, o.Int("historyDays", 365)),
             MaxTextLength = Math.Clamp(o.Int("maxTextLength", Protocol.MaxTextLength), 100, 30000),
             AutoApprove = o.StrList("autoApprove"),
@@ -103,7 +111,7 @@ public sealed class ServerConfig
     private ServerConfig With(int offlineAfter) => new()
     {
         DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
-        OfflineQueueHours = OfflineQueueHours, ConfirmTimeoutHours = ConfirmTimeoutHours, InactiveClientDays = InactiveClientDays, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
+        OfflineQueueHours = OfflineQueueHours, ConfirmTimeoutHours = ConfirmTimeoutHours, InactiveClientDays = InactiveClientDays, ClientUpdateFolder = ClientUpdateFolder, ClientUpdateSpreadMinutes = ClientUpdateSpreadMinutes, HistoryDays = HistoryDays, MaxTextLength = MaxTextLength, AutoApprove = AutoApprove,
         LogLevel = LogLevel, LogMaxSizeMb = LogMaxSizeMb, LogKeep = LogKeep,
         WebPort = WebPort, WebListen = WebListen, WebCertificate = WebCertificate, WebAdmins = WebAdmins, WebNames = WebNames, ManageFirewall = ManageFirewall,
     };
@@ -143,6 +151,8 @@ public sealed class ServerConfig
           "heartbeatSeconds": 25,         // clients report every N seconds (keeps firewall state for the answers alive)
           "offlineAfterSeconds": 0,       // 0 = 3 × heartbeat + 15 s without report → client offline
           "offlineQueueHours": 24,        // messages for users that are offline are kept this long and delivered when they come online (0 = only online users)
+          "clientUpdateFolder": "",       // client update: MessageRouter.exe in this folder ("" = data folder\update); older clients update themselves
+          "clientUpdateSpreadMinutes": 10, // clients download a new version at a random time within these minutes
           "inactiveClientDays": 90,       // clients that have not reported for this many days are deleted (must register again; 0 = never)
           "confirmTimeoutHours": 8,       // display time 0 (until confirmed): not confirmed after this many hours = "timeout" in the delivery state (0 = never)
           "historyDays": 365,             // messages older than this are deleted from the history

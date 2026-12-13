@@ -23,6 +23,8 @@ public sealed class ClientConfig
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
     /// <summary>client.log is renamed to client.log.1 (the one older file kept) when it reaches this size.</summary>
     public int LogMaxSizeMb { get; init; } = 16;
+    /// <summary>Install a newer client version offered by the server (server: update folder) by itself.</summary>
+    public bool AutoUpdate { get; init; } = true;
     /// <summary>false: the user cannot end the client (no "Exit" in the menu, autostart not switchable).</summary>
     public bool AllowExit { get; init; } = true;
 
@@ -81,6 +83,7 @@ public sealed class ClientConfig
             LogLevel = o.Str("logLevel", "INFO")!.ToUpperInvariant() == "DEBUG" ? LogLevel.Debug : LogLevel.Info,
             AllowExit = o.Bool("allowExit", true),
             LogMaxSizeMb = Math.Clamp(o.Int("logMaxSizeMb", 16), 1, 1024),
+            AutoUpdate = o.Bool("autoUpdate", true),
         };
     }
 }

@@ -558,6 +558,7 @@ pages.settings = async () => {
 
   // clients without contact for N days are deleted
   const ina = await api('GET', '/settings/inactive');
+  const upd = await api('GET', '/update');
   const days = h('input', { type: 'number', min: 0, max: 3650, value: ina.days, style: 'width:6em' });
   const preview = h('div', { class: 'small' });
   const showPreview = async () => {
@@ -587,6 +588,21 @@ pages.settings = async () => {
       h('div', { class: 'small muted' }, '0 = never. Checked every hour; a deleted client registers again as a new client and needs a new approval. ',
         'Stored as inactiveClientDays in server.json; applies without a restart.'),
       preview),
+    h('h2', {}, 'Client update'),
+    h('div', { class: 'panel' },
+      upd.version
+        ? h('div', {}, h('b', {}, 'Version ' + upd.version), ` offered · ${(upd.size / 1048576).toFixed(1)} MB · SHA-256 `, h('span', { class: 'mono small' }, upd.hash.slice(0, 16) + '…'))
+        : h('div', { class: 'muted' }, 'No update offered.'),
+      upd.problem ? h('div', { class: 'notice bad' }, upd.problem) : null,
+      h('div', { class: 'small muted' }, 'Put the new MessageRouter.exe into ', h('span', { class: 'mono' }, upd.folder),
+        ' (install-server.ps1 does that). Clients with an older version download it within ', String(upd.spreadMinutes),
+        ' minutes, replace themselves and restart – as soon as no message is open on their screen. ',
+        'Clients started from a network folder, or with "autoUpdate": false, are not updated.'),
+      upd.versions.length ? table(['Clients online', 'Version', ''], upd.versions.map(v => h('tr', {},
+        h('td', {}, String(v.count)), h('td', { class: 'mono' }, v.version),
+        h('td', {}, !v.older && v.version !== '?' ? st('approved', 'current')
+          : v.selfUpdate ? st('pending', 'will update')
+          : st('rejected', 'update manually (no self update before 1.3)'))))) : null),
     h('h2', {}, 'Alarm sound for CRITICAL messages'),
     h('div', { class: 'panel' },
       snd.hash

@@ -18,6 +18,7 @@ public sealed class RouterServer : IDisposable
     private readonly ILog _log;
     private readonly Groups _groups;
     private readonly SoundStore _sound;
+    private readonly UpdateStore _update;
     private readonly ReplayGuard _replay = new();
     private readonly ConcurrentDictionary<string, byte[]> _packetKeys = new();
     private readonly Dictionary<string, (byte[] Packet, long Expires)> _answers = new();
@@ -36,6 +37,7 @@ public sealed class RouterServer : IDisposable
     /// <summary>inactiveClientDays – changed by the web admin without a restart.</summary>
     public int InactiveClientDays { get; set; }
     public SoundStore Sound => _sound;
+    public UpdateStore Update => _update;
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
     {
@@ -47,6 +49,7 @@ public sealed class RouterServer : IDisposable
         _rights = new SendRights(cfg.SendRightsFile, _groups);
         InactiveClientDays = cfg.InactiveClientDays;
         _sound = new SoundStore(cfg.SoundDir);
+        _update = new UpdateStore(cfg.UpdateDir, log);
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -196,14 +199,14 @@ public sealed class RouterServer : IDisposable
             _db.UpdateRegistrationInfo(keyHex, identity, machine, osUser, status);
             reg = _db.GetRegistration(keyHex)!;
         }
-        _db.TouchRegistration(keyHex, from.ToString());
+        Touch(keyHex, from.ToString(), force: true);
 
         if (reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved)
         {
             bool online = _db.UpsertSession(Clean(m.InstanceId, 64), keyHex, reg.Identity, machine, m.Port,
                                             CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20),
                                             replaceOthers: true, out int replaced);
-            if (online) _log.Info($"Client online: {reg.Identity} on {machine} (port {m.Port}, {from.Address})" +
+            if (online) _log.Info($"Client online: {reg.Identity} on {machine} (version {Clean(m.Version, 20)}, port {m.Port}, {from.Address})" +
                                   (replaced > 0 ? " – replaces the entry of its previous start" : ""));
             _wake.Release();
         }
@@ -215,6 +218,7 @@ public sealed class RouterServer : IDisposable
     private StatusMsg StatusFor(Registration reg)
     {
         var (hash, size, ext) = _sound.Info;
+        var upd = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? _update.Current : null;
         return new StatusMsg
         {
             Status = reg.Status,
@@ -228,10 +232,27 @@ public sealed class RouterServer : IDisposable
             SoundHash = hash,
             SoundSize = size,
             SoundExt = ext,
+            UpdateVersion = upd?.Version,
+            UpdateHash = upd?.Hash,
+            UpdateSize = upd?.Data.Length ?? 0,
+            UpdateSpreadSeconds = upd is null ? 0 : _cfg.ClientUpdateSpreadMinutes * 60,
             SendRights = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved
                 ? _rights.For(reg.Identity, KnownUpnsCached()).Hash is { Length: > 0 } h ? h : null
                 : null,
         };
+    }
+
+    /// <summary>Last contact of each key – written to the database at most every 10 seconds per key (or when the address
+    /// changes), not with every packet: a client update is tens of thousands of packets.</summary>
+    private readonly Dictionary<string, (long At, string Address)> _touched = [];
+
+    private void Touch(string keyHex, string address, bool force = false)
+    {
+        var now = Environment.TickCount64;
+        if (!force && _touched.TryGetValue(keyHex, out var t) && t.Address == address && now - t.At < 10_000) return;
+        _touched[keyHex] = (now, address);
+        if (_touched.Count > 50_000) _touched.Clear();
+        _db.TouchRegistration(keyHex, address);
     }
 
     /// <summary>Approved UPNs, re-read at most every 10 seconds (heartbeats of many clients).</summary>
@@ -255,7 +276,7 @@ public sealed class RouterServer : IDisposable
     // ===================================================================================== requests
     private void Dispatch(Ctx c)
     {
-        _db.TouchRegistration(c.KeyHex, c.From.ToString());
+        Touch(c.KeyHex, c.From.ToString());
         bool approved = c.Reg.Status == RegStatus.Approved;
         switch (c.Msg)
         {
@@ -291,6 +312,9 @@ public sealed class RouterServer : IDisposable
 
             case SoundGetMsg sg when approved:
                 OnSoundGet(c, sg);
+                break;
+            case UpdateGetMsg ug when approved && c.Reg.Kind == Kinds.Client:
+                OnUpdateGet(c, ug);
                 break;
 
             case SendMsg send:
@@ -369,6 +393,16 @@ public sealed class RouterServer : IDisposable
                                                                && _db.GetSession(d.InstanceId) is { Online: true });
             if (!othersOpen) _db.SetRecipientState(m.MsgId, upn, RecipientStates.Timeout, receivedAt: at);
         }
+    }
+
+    private void OnUpdateGet(Ctx c, UpdateGetMsg m)
+    {
+        var upd = _update.Current;
+        if (upd is null || upd.Hash != m.Hash) { Answer(c, new AckMsg { Ok = false, Error = "this update is no longer offered" }); return; }
+        int offset = Math.Clamp(m.Offset, 0, upd.Data.Length);
+        if (offset == 0) _log.Info($"Client update {upd.Version}: download by {c.Reg.Identity} on {c.Reg.Machine}");
+        int len = Math.Min(Protocol.UpdateChunkSize, upd.Data.Length - offset);
+        Answer(c, new UpdateChunkMsg { Hash = upd.Hash, Offset = offset, Total = upd.Data.Length, Data = upd.Data.AsSpan(offset, len).ToArray() });
     }
 
     private void OnSoundGet(Ctx c, SoundGetMsg m)

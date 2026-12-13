@@ -12,6 +12,11 @@ public static class Protocol
     public const int MaxTitleLength = 200;
     public const int SoundChunkSize = 768;
     public const int MaxSoundSize = 5 * 1024 * 1024;
+    /// <summary>Client update (MessageRouter.exe): transferred in chunks like the alarm sound.</summary>
+    public const int UpdateChunkSize = 768;
+    public const int MaxUpdateSize = 256 * 1024 * 1024;
+    /// <summary>OriginalFilename of the client EXE – the server offers and the client installs only this program.</summary>
+    public const string ClientOriginalFilename = "MessageRouter.dll";
     public const int MaxClockSkewSeconds = 600;
     public const string Version = "1.0";
 
@@ -75,6 +80,8 @@ public static class RegStatus
 [JsonDerivedType(typeof(QueryResultMsg), "queryResult")]
 [JsonDerivedType(typeof(RightsGetMsg), "rightsGet")]
 [JsonDerivedType(typeof(RightsMsg), "rights")]
+[JsonDerivedType(typeof(UpdateGetMsg), "updateGet")]
+[JsonDerivedType(typeof(UpdateChunkMsg), "updateChunk")]
 public abstract class ProtoMsg
 {
     public string Id { get; set; } = Protocol.NewId();
@@ -123,6 +130,12 @@ public sealed class StatusMsg : ProtoMsg
     public long ServerTime { get; set; } = Protocol.Now;
     /// <summary>Clients: set when the user may send messages; changes when the rights change (then: rightsGet).</summary>
     public string? SendRights { get; set; }
+    /// <summary>Clients: newest client version stored on the server (update\MessageRouter.exe), with SHA-256 and size.</summary>
+    public string? UpdateVersion { get; set; }
+    public string? UpdateHash { get; set; }
+    public int UpdateSize { get; set; }
+    /// <summary>Clients wait a random time up to this before they download, so not all load at once.</summary>
+    public int UpdateSpreadSeconds { get; set; }
 }
 
 public sealed class ByeMsg : ProtoMsg
@@ -184,6 +197,21 @@ public sealed class SoundGetMsg : ProtoMsg
 {
     public int Offset { get; set; }
     public int Count { get; set; } = 1;
+}
+
+/// <summary>Client → server: a chunk of the client update with this hash.</summary>
+public sealed class UpdateGetMsg : ProtoMsg
+{
+    public string Hash { get; set; } = "";
+    public int Offset { get; set; }
+}
+
+public sealed class UpdateChunkMsg : ProtoMsg
+{
+    public string Hash { get; set; } = "";
+    public int Offset { get; set; }
+    public int Total { get; set; }
+    public byte[] Data { get; set; } = [];
 }
 
 public sealed class SoundChunkMsg : ProtoMsg

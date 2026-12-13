@@ -101,6 +101,7 @@ internal static class Cli
         MessageRouterServer history [--limit N] [--user UPN]      sent messages
         MessageRouterServer show <message-ID>                     message with delivery per client
         MessageRouterServer sound set <file.wav|.mp3> | clear | show   alarm sound for CRITICAL
+        MessageRouterServer client-update set <MessageRouter.exe> | clear | show   newest client (clients update themselves)
 
         Options: --data <folder> (default: %ProgramData%\MessageRouter, or environment variable MR_DATA)
         """;
@@ -207,6 +208,27 @@ internal static class Cli
                     if (args.Count < 2) { Console.Error.WriteLine("show <message-ID>"); return 1; }
                     using (var db = OpenDb(dataDir)) return Admin.Show(db, args[1]);
 
+                case "client-update":
+                {
+                    var cfg = ServerConfig.Load(dataDir);
+                    var store = new UpdateStore(cfg.UpdateDir, NullLog.Instance);
+                    switch (args.ElementAtOrDefault(1))
+                    {
+                        case "set" when args.Count >= 3:
+                            var v = store.Set(args[2]);
+                            Console.WriteLine($"Client update: version {v} in {store.FilePath}. Older clients update themselves within {cfg.ClientUpdateSpreadMinutes} minutes.");
+                            return 0;
+                        case "clear":
+                            store.Clear();
+                            Console.WriteLine("Client update removed – clients are not updated.");
+                            return 0;
+                        default:
+                            var o = store.Current;
+                            Console.WriteLine(o is null ? $"no client update offered ({store.Problem ?? $"put MessageRouter.exe into {store.Dir}"})"
+                                                        : $"version {o.Version}: {store.FilePath}  ({o.Data.Length} bytes, SHA-256 {o.Hash})");
+                            return 0;
+                    }
+                }
                 case "sound":
                 {
                     var cfg = ServerConfig.Load(dataDir);

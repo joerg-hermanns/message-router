@@ -36,6 +36,8 @@ public sealed class ClientCore : IDisposable
 
     /// <summary>Groups / users the logged-on user may send to (null: no right to send).</summary>
     public RightsMsg? Rights { get; private set; }
+    /// <summary>Self update (newer client version from the server).</summary>
+    public Updater Updater { get; }
     public event Action? RightsChanged;
     public event Action? StateChanged;
     public event Action<HistoryEntry>? MessageArrived;
@@ -50,6 +52,7 @@ public sealed class ClientCore : IDisposable
         _key = KeyPair.LoadOrCreate(cfg.KeyFile, DataProtectionScope.CurrentUser, out bool created);
         if (created) _log.Info($"New client key generated: {_key.Fingerprint}");
         SoundFile = FindLocalSound();
+        Updater = new Updater(cfg, log, ui);
     }
 
     public void Start()
@@ -120,6 +123,7 @@ public sealed class ClientCore : IDisposable
                         await FlushOutbox(ct);
                         await SyncSound(status, ct);
                         await SyncRights(status, ct);
+                        Updater.Offer(status, () => _link, ct);
                         break;
                     case RegStatus.Pending:
                         SetState(ConnState.Pending, status.Text ?? "waiting for approval");

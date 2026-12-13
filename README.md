@@ -146,6 +146,8 @@ there as administrator.
   "offlineQueueHours": 24,     // messages for users who are offline are delivered when they log on within this time
   "confirmTimeoutHours": 8,    // display time 0: not confirmed within this time = "timeout" in the delivery state (0 = never)
   "inactiveClientDays": 90,    // clients without contact for this many days are deleted (0 = never; also on the web admin page Settings)
+  "clientUpdateFolder": "",    // client update: MessageRouter.exe in this folder ("" = data folder\update)
+  "clientUpdateSpreadMinutes": 10, // clients download a new version at a random time within these minutes
   "historyDays": 365,
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
@@ -255,6 +257,7 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
     "historyDays": 90,           // delete received messages older than this (0 = keep)
     "historyKeep": 500,          // and keep at most this many
     "allowExit": true,           // false: the user cannot end the client
+    "autoUpdate": true,          // false: do not install newer versions from the server
     "logMaxSizeMb": 16           // client.log at most 16 MB, then renamed to client.log.1 (one older file kept)
   }
   ```
@@ -569,6 +572,40 @@ CRITICAL messages play an alarm sound in a loop while the pop-up is open. The so
 
 Clients compare the SHA-256 of their copy with the server's at every logon and download it only if it changed.
 
+## Client update
+
+The server keeps the newest client in its **update folder** (`C:\ProgramData\MessageRouter\update\MessageRouter.exe`).
+Clients with an older version fetch it from the server and update themselves – no software distribution needed
+once a client runs version 1.3 or newer.
+
+```powershell
+.\MessageRouterServer.exe client-update set .\MessageRouter.exe   # checks the file and puts it into the update folder
+.\MessageRouterServer.exe client-update show
+.\MessageRouterServer.exe client-update clear                      # no update offered
+```
+
+`install-server.ps1` does `client-update set` with the `MessageRouter.exe` of its package (skip with `-NoClientUpdate`),
+so updating the server also updates the clients. Copying the file into the folder works as well.
+
+How it works:
+
+1. With every answer to a client the server announces version, SHA-256 and size of the file – inside the encrypted
+   channel, authenticated with the server key the client trusts. Only a file that is a Message Router client with a version is
+   offered (`OriginalFilename` `MessageRouter.dll`); anything else is reported in `server.log` and on the web admin page.
+2. A client with a **lower** version (never a downgrade) waits a random time within `clientUpdateSpreadMinutes`
+   (default 10), then downloads the file in chunks over the normal UDP port (about 5 s for 47 MB in a LAN).
+3. It checks size, SHA-256, program name and version, puts the file next to its EXE (`MessageRouter.exe.new`),
+   and waits until **no message is open** on the screen.
+4. It renames itself to `MessageRouter.exe.old`, moves the new file in place, starts it and ends; the new version
+   deletes the old file. Each step is written to `client.log`, the download to `server.log`.
+
+Not updated: clients with `"autoUpdate": false`, clients started from a network folder (update the EXE there) and
+clients whose program folder is not writable – they log why. The web admin shows the offered version and how many
+online clients still run an older one under *Settings → Client update*.
+
+**Trust:** whoever can write to the update folder (administrators of the server) can run a program on all clients –
+the same trust as the server key. Clients only accept an update through the encrypted channel of their server.
+
 ## Server commands
 
 ```powershell
@@ -585,6 +622,7 @@ MessageRouterServer groups
 MessageRouterServer history [--limit N] [--user UPN]      # messages with confirmed / arrived / open per message
 MessageRouterServer show <message id>                     # text, recipients, and per client: sent, arrived, closed (confirmed / timeout)
 MessageRouterServer sound set <file> | clear | show
+MessageRouterServer client-update set <MessageRouter.exe> | clear | show
 ```
 
 `--data <folder>` (or `MR_DATA`) selects another data folder. Run the commands as administrator – the data folder is
@@ -601,6 +639,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **Replay protection** | Each message carries a random id and a timestamp: ±10 minutes and every id only once. Repeated requests get the cached answer, nothing is executed twice. |
 | **No amplification** | The only unencrypted request (asking for the server key) must be padded to 128 bytes – larger than the answer. |
 | **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
+| **Client update** | Only via the encrypted channel of the trusted server; size, SHA-256, program name and a higher version are checked before the client replaces itself. Writing to the update folder = running code on the clients: it lies in the protected data folder. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
 | **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |
 

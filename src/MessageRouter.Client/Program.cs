@@ -28,12 +28,19 @@ internal static class Program
 
         // one client per user session and data folder – several users (sessions) on one computer each run their own
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cfg.DataDir.ToLowerInvariant())))[..16];
+        Updater.WaitForPrevious(args);       // started by a self update: the previous version is ending
         using var mutex = new Mutex(true, $"Local\\MessageRouterClient-{hash}", out bool first);
+        if (!first && args.Contains("--wait-pid"))
+        {
+            try { first = mutex.WaitOne(TimeSpan.FromSeconds(30)); }
+            catch (AbandonedMutexException) { first = true; }
+        }
         if (!first) return 0;
 
         try { File.Delete(cfg.LogFile + ".2"); } catch (IOException) { }   // left over from versions that kept two old files
         var log = new FileLog(cfg.LogFile, cfg.LogLevel, cfg.LogMaxSizeMb * 1024L * 1024, 1);
         log.Info($"Start – Message Router client {AppInfo.Version} – {Identity.CurrentUpn()} on {Identity.Machine}, server {cfg.Server} (default port {cfg.Port})");
+        Updater.AfterStart(args, log);
         Application.ThreadException += (_, e) => log.Error($"UI error: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error($"Error: {e.ExceptionObject}");
         try

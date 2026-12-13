@@ -597,6 +597,35 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // -------------------------------------------------------------------------- client update
+        api.MapGet("/update", () =>
+        {
+            var u = _h.Server.Update;
+            var offer = u.Current;
+            var online = db.OnlineSessions();
+            return Ok(new
+            {
+                folder = u.Dir,
+                file = u.FilePath,
+                version = offer?.Version,
+                size = offer?.Data.Length ?? 0,
+                hash = offer?.Hash,
+                problem = u.Problem,
+                spreadMinutes = _cfg.ClientUpdateSpreadMinutes,
+                // online clients by version: which are current, which will update
+                versions = online.GroupBy(s => string.IsNullOrEmpty(s.Version) ? "?" : s.Version)
+                                 .Select(g => new
+                                 {
+                                     version = g.Key,
+                                     count = g.Count(),
+                                     older = offer != null && AppInfo.IsNewer(offer.Version, g.Key),
+                                     // clients before 1.3.0 have no self update (and before 1.2.0 report no version)
+                                     selfUpdate = System.Version.TryParse(g.Key, out var v) && v >= new System.Version(1, 3, 0),
+                                 })
+                                 .OrderByDescending(x => x.count),
+            });
+        });
+
         // -------------------------------------------------------------------------- alarm sound
         api.MapGet("/sound", () =>
         {

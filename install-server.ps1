@@ -11,6 +11,7 @@
         .\install-server.ps1 -VirtualAccount                  # service as "NT SERVICE\MessageRouter" instead of LocalSystem
         .\install-server.ps1 -User "HEGO\svc-msgrouter" -Credential (Get-Credential)   # own service account
         .\install-server.ps1 -SoundFile D:\alarm.wav          # also set the alarm sound for CRITICAL
+        .\install-server.ps1 -NoClientUpdate                  # do not offer the MessageRouter.exe of this package to the clients
         .\install-server.ps1 -Uninstall                       # remove service + firewall rule + program folder
         .\install-server.ps1 -Uninstall -RemoveData           # also delete data (keys, history, approvals)
 
@@ -20,6 +21,9 @@
 
     Running it again = update: the service is stopped, the new EXE copied and the service started again.
     server.json, groups.json, keys, approvals and history are kept.
+
+    Client update: MessageRouter.exe from the same folder is put into the update folder of the server
+    (data folder\update). Clients with an older version download it and update themselves. -NoClientUpdate skips this.
 
     If the script is not started as administrator, it asks for elevation via UAC.
 #>
@@ -32,6 +36,7 @@ param(
     [pscredential]$Credential,
     [string]$SoundFile = '',
     [switch]$NoFirewall,
+    [switch]$NoClientUpdate,            # do not put MessageRouter.exe of this package into the update folder
     [switch]$NoStart,
     [switch]$Uninstall,
     [switch]$RemoveData,
@@ -140,6 +145,13 @@ Invoke-Server $svcArgs
 
 if ($SoundFile) { Invoke-Server @('sound', 'set', $SoundFile) }
 
+$clientExe = Join-Path $Source 'MessageRouter.exe'
+$clientUpdate = ''
+if (-not $NoClientUpdate -and (Test-Path -LiteralPath $clientExe)) {
+    Invoke-Server @('client-update', 'set', $clientExe)
+    $clientUpdate = (Get-Item -LiteralPath $clientExe).VersionInfo.ProductVersion -replace '\+.*$', ''
+}
+
 if (-not $NoStart) {
     Start-Service -Name $ServiceName
     (Get-Svc).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
@@ -164,6 +176,7 @@ Write-Host "  UDP port      : $cfgPort$(if ($NoFirewall) { ' (no firewall rule c
 Write-Host "  Program       : $InstallDir"
 Write-Host "  Data          : $DataDir"
 Write-Host "  Fingerprint   : $fp"
+if ($clientUpdate) { Write-Host "  Client update : version $clientUpdate (older clients update themselves)" }
 $fqdn = try { [System.Net.Dns]::GetHostEntry('').HostName } catch { $env:COMPUTERNAME }
 if ($webPort -gt 0) {
     Write-Host "  Web admin     : https://$($fqdn):$webPort/   (allowed computers: $DataDir\access.txt)"

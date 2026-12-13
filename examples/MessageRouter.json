@@ -8,5 +8,6 @@
   "centerCritical": true,                 // CRITICAL messages in the middle of the screen
   "pinTrayIcon": true,                    // keep the tray icon visible in the task bar (Windows 11)
   "allowExit": true,                      // false: the user cannot end the client (no "Exit" in the tray menu)
+  "autoUpdate": true,                     // install newer versions offered by the server (server: update folder) by itself
   "logMaxSizeMb": 16                      // client.log at most this size, then client.log.1 (one older file kept)
 }

@@ -22,6 +22,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _sendItem;
     private readonly TrayPromoter? _promoter;
     private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 30_000 };     // pending update: retry while messages are open
     private ConnState _lastState = ConnState.Connecting;
     private readonly EventWaitHandle _exitEvent = new(false, EventResetMode.ManualReset, Setup.ExitEventName);
     private readonly RegisteredWaitHandle _exitWait;
@@ -86,6 +87,8 @@ internal sealed class TrayApp : ApplicationContext
         _core.StateChanged += OnStateChanged;
         _core.RightsChanged += OnRightsChanged;
         _core.MessageArrived += ShowPopup;
+        _core.Updater.Ready += TryUpdate;
+        _updateTimer.Tick += (_, _) => TryUpdate();
         _core.MessageDismissed += id => _popups.FirstOrDefault(p => p.Entry.MsgId == id)?.CloseWith(CloseReason.Dismissed);
         _core.Start();
 
@@ -159,6 +162,19 @@ internal sealed class TrayApp : ApplicationContext
         if (e.Severity == Severity.Critical) _alarm.Start(e.MsgId);
         UpdateIcon();
         _log.Info($"Message {e.MsgId} shown ({e.Severity.Upper()}, from {e.From})");
+    }
+
+    /// <summary>Installs a downloaded new version as soon as no message and no send window is open.</summary>
+    private void TryUpdate()
+    {
+        if (_core.Updater.ReadyVersion is null) { _updateTimer.Stop(); return; }
+        if (_popups.Count > 0 || _sendForm is { IsDisposed: false })
+        {
+            _updateTimer.Start();             // look again later
+            return;
+        }
+        _updateTimer.Stop();
+        if (_core.Updater.Apply()) ExitThread();
     }
 
     private void OnPopupClosed(PopupForm p, string reason)

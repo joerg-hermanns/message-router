@@ -50,6 +50,7 @@ internal static class Admin
         if (created) Console.WriteLine($"Server key created: {cfg.KeyFile}");
         using (new Db(cfg.DbFile)) { }
         Directory.CreateDirectory(cfg.SoundDir);
+        Directory.CreateDirectory(cfg.UpdateDir);
         if (ServiceControl.IsAdmin()) Firewall.Sync(cfg, Environment.ProcessPath!, Console.WriteLine);
         else if (cfg.ManageFirewall) Console.WriteLine("Note: not started as administrator – firewall rules not created (service install does it).");
         Console.WriteLine();
