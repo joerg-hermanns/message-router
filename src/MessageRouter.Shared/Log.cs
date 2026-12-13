@@ -17,7 +17,11 @@ public static class LogExt
     public static void Error(this ILog l, string t) => l.Write(LogLevel.Error, t);
 }
 
-/// <summary>Log file with size based rotation (file.log → file.log.1 … .keep), optionally mirrored to the console.</summary>
+/// <summary>
+/// Log file with size based rotation (file.log -> file.log.1 ... .keep), optionally mirrored to the console.
+/// Every line is plain ASCII (<see cref="Ascii.Clean"/>): no umlauts, dashes or other characters that look wrong
+/// in an editor or tool that does not read the file as UTF-8.
+/// </summary>
 public sealed class FileLog : ILog
 {
     private readonly string? _path;
@@ -41,6 +45,7 @@ public sealed class FileLog : ILog
     public void Write(LogLevel level, string text)
     {
         if (level < MinLevel) return;
+        text = Ascii.Clean(text);
         var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {Label(level)} {text}";
         lock (_lock)
         {
@@ -50,7 +55,7 @@ public sealed class FileLog : ILog
                 try
                 {
                     Rotate();
-                    File.AppendAllText(_path, line + Environment.NewLine, Encoding.UTF8);
+                    File.AppendAllText(_path, line + Environment.NewLine, Encoding.ASCII);
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }

@@ -55,7 +55,7 @@ public sealed class RouterServer : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         _socket = Net.CreateUdpSocket(_cfg.Port, _cfg.Listen);
-        _log.Info($"Message Router Server {AppInfo.Version} listening on UDP {_socket.LocalEndPoint} – key {_key.Fingerprint}");
+        _log.Info($"Message Router Server {AppInfo.Version} listening on UDP {_socket.LocalEndPoint} - key {_key.Fingerprint}");
         if (_groups.All.Count == 0 && _groups.LoadError != null) _log.Warn(_groups.LoadError);
         var recv = Task.Run(() => ReceiveLoop(ct), ct);
         var engine = Task.Run(() => EngineLoop(ct), ct);
@@ -137,7 +137,7 @@ public sealed class RouterServer : IDisposable
         if (r == ReplayResult.Replay && _answers.TryGetValue(keyHex + "/" + msg.Id, out var cached))
             SendRaw(cached.Packet, from);
         else if (r == ReplayResult.ClockSkew)
-            _log.Warn($"{from}: clock differs by more than {Protocol.MaxClockSkewSeconds} s – packet dropped");
+            _log.Warn($"{from}: clock differs by more than {Protocol.MaxClockSkewSeconds} s - packet dropped");
         return false;
     }
 
@@ -176,7 +176,7 @@ public sealed class RouterServer : IDisposable
         {
             if (_db.Registrations(RegStatus.Pending).Count >= 5000)
             {
-                _log.Warn($"{from}: too many open registrations – {identity} refused");
+                _log.Warn($"{from}: too many open registrations - {identity} refused");
                 return;
             }
             var status = kind == Kinds.Client && _cfg.AutoApprove.Any(pat => Groups.WildcardRegex(pat).IsMatch(identity))
@@ -185,17 +185,17 @@ public sealed class RouterServer : IDisposable
                                    Protocol.Now, status == RegStatus.Approved ? Protocol.Now : null, Protocol.Now, from.ToString());
             _db.InsertRegistration(reg);
             if (status == RegStatus.Approved)
-                _log.Info($"New {KindName(kind)} {identity} ({machine}) approved automatically (autoApprove) – ID {reg.ShortId}");
+                _log.Info($"New {KindName(kind)} {identity} ({machine}) approved automatically (autoApprove) - ID {reg.ShortId}");
             else
-                _log.Warn($"New {KindName(kind)} waiting for approval: {identity} ({machine}, {osUser}, {from.Address}) – " +
-                          $"ID {reg.ShortId} – approve with: MessageRouterServer approve {reg.ShortId}");
+                _log.Warn($"New {KindName(kind)} waiting for approval: {identity} ({machine}, {osUser}, {from.Address}) - " +
+                          $"ID {reg.ShortId} - approve with: MessageRouterServer approve {reg.ShortId}");
         }
         else if (reg.Identity != identity || reg.Kind != kind || reg.Machine != machine || reg.OsUser != osUser)
         {
             // the same key now claims another identity: needs a new approval
             var status = reg.Identity != identity || reg.Kind != kind ? (reg.Status == RegStatus.Rejected ? RegStatus.Rejected : RegStatus.Pending) : reg.Status;
             if (status != reg.Status)
-                _log.Warn($"Key {reg.ShortId} now registers as {identity} (before: {reg.Identity}) – must be approved again");
+                _log.Warn($"Key {reg.ShortId} now registers as {identity} (before: {reg.Identity}) - must be approved again");
             _db.UpdateRegistrationInfo(keyHex, identity, machine, osUser, status);
             reg = _db.GetRegistration(keyHex)!;
         }
@@ -207,7 +207,7 @@ public sealed class RouterServer : IDisposable
                                             CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20),
                                             replaceOthers: true, out int replaced);
             if (online) _log.Info($"Client online: {reg.Identity} on {machine} (version {Clean(m.Version, 20)}, port {m.Port}, {from.Address})" +
-                                  (replaced > 0 ? " – replaces the entry of its previous start" : ""));
+                                  (replaced > 0 ? " - replaces the entry of its previous start" : ""));
             _wake.Release();
         }
         Answer(keyHex, pk, keyId, m, from, StatusFor(reg));
@@ -425,7 +425,7 @@ public sealed class RouterServer : IDisposable
         var allowed = _rights.For(c.Reg.Identity, _db.KnownUpns());
         if (SendRights.Check(allowed, m.To) is { } why)
         {
-            _log.Warn($"Client send refused: {c.Reg.Identity} on {c.Reg.Machine} to {string.Join(", ", m.To)} – {why}");
+            _log.Warn($"Client send refused: {c.Reg.Identity} on {c.Reg.Machine} to {string.Join(", ", m.To)} - {why}");
             return new SendResultMsg { Ok = false, Error = why };
         }
         m.FromLabel = null;   // the recipients see the UPN of the user
@@ -477,7 +477,7 @@ public sealed class RouterServer : IDisposable
         _db.InsertMessage(row, res.Users);
         var online = _db.OnlineSessions().Where(s => res.Users.Contains(s.Upn)).ToList();
         var unknown = res.Users.Where(u => !known.Contains(u, StringComparer.OrdinalIgnoreCase)).ToList();
-        _log.Info($"Message {row.Id} from {senderName} ({m.Severity.Upper()}) to {row.Targets} → {res.Users.Count} user(s), " +
+        _log.Info($"Message {row.Id} from {senderName} ({m.Severity.Upper()}) to {row.Targets} -> {res.Users.Count} user(s), " +
                   $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
         _wake.Release();
         return new SendResultMsg { Ok = true, MsgId = row.Id, Recipients = res.Users.ToList(), UnknownUsers = unknown, OnlineClients = online.Count };
@@ -533,7 +533,7 @@ public sealed class RouterServer : IDisposable
         {
             _lastHousekeeping = now;
             int off = _db.MarkStaleSessionsOffline(now - _cfg.OfflineAfterSeconds * 1000L);
-            if (off > 0) _log.Info($"{off} client(s) without contact for {_cfg.OfflineAfterSeconds} s → offline");
+            if (off > 0) _log.Info($"{off} client(s) without contact for {_cfg.OfflineAfterSeconds} s -> offline");
             int exp = _db.ExpireRecipients(now);
             if (exp > 0) _log.Info($"{exp} delivery(ies) expired (user not online)");
         }
@@ -564,7 +564,7 @@ public sealed class RouterServer : IDisposable
                 && rec.ReceivedAt is long ra0 && now > ra0 + _cfg.ConfirmTimeoutHours * 3600_000L)
             {
                 _db.SetRecipientState(msg.Id, rec.Upn, RecipientStates.Timeout);
-                _log.Info($"Message {msg.Id}: {rec.Upn} has not confirmed within {_cfg.ConfirmTimeoutHours} h → timeout");
+                _log.Info($"Message {msg.Id}: {rec.Upn} has not confirmed within {_cfg.ConfirmTimeoutHours} h -> timeout");
                 continue;
             }
             if (!sessionsByUpn.TryGetValue(rec.Upn, out var sessions)) continue;
@@ -587,7 +587,7 @@ public sealed class RouterServer : IDisposable
                     SentAt = msg.CreatedAt,
                     Recipient = rec.Upn,
                 });
-                if (d is null) _log.Debug($"Message {msg.Id} → {rec.Upn} on {s.Machine}");
+                if (d is null) _log.Debug($"Message {msg.Id} -> {rec.Upn} on {s.Machine}");
             }
         }
     }
@@ -602,7 +602,7 @@ public sealed class RouterServer : IDisposable
         {
             _db.DeleteRegistration(r.KeyId);
             var seen = Protocol.FromUnixMs(r.LastSeen ?? r.CreatedAt).ToLocalTime().ToString("yyyy-MM-dd");
-            _log.Info($"Client deleted – no contact for more than {days} days (last seen {seen}): {r.Identity} on {r.Machine} ({r.ShortId}, {r.Status})");
+            _log.Info($"Client deleted - no contact for more than {days} days (last seen {seen}): {r.Identity} on {r.Machine} ({r.ShortId}, {r.Status})");
         }
         if (_known.Upns.Count > 0) _known = (0, []);
         return old.Count;

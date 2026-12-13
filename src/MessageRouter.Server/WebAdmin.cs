@@ -81,7 +81,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         MapApi(app);
         await app.StartAsync().ConfigureAwait(false);
         _app = app;
-        _log.Info($"Web admin on https://{Identity.Machine}:{_cfg.WebPort}/ – certificate SHA-256 {CertificateThumbprint}, " +
+        _log.Info($"Web admin on https://{Identity.Machine}:{_cfg.WebPort}/ - certificate SHA-256 {CertificateThumbprint}, " +
                   $"access list {(_access.Active ? "on" : "OFF")}, admins: {DescribeAdmins()}");
     }
 
@@ -151,7 +151,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         if (!IsAdmin(ctx, _admins))
         {
             var who = ctx.User.Identity.Name;
-            _log.Warn($"Web admin: {who} from {Remote(ctx)} refused – not a member of web.admins: {DescribeAdmins()}");
+            _log.Warn($"Web admin: {who} from {Remote(ctx)} refused - not a member of web.admins: {DescribeAdmins()}");
             ctx.Response.StatusCode = 403;
             ctx.Response.ContentType = "text/plain; charset=utf-8";
             await ctx.Response.WriteAsync($"Access denied: {who} is not allowed to use the web admin.\n\n" +
@@ -822,7 +822,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                 c.Dispose();
                 _log.Info("Web admin: self-signed certificate renewed (expires soon or new names)");
             }
-            catch (CryptographicException ex) { _log.Warn($"Web admin: {_cfg.WebCertFile} unreadable ({ex.Message}) – creating a new certificate"); }
+            catch (CryptographicException ex) { _log.Warn($"Web admin: {_cfg.WebCertFile} unreadable ({ex.Message}) - creating a new certificate"); }
         }
 
         using var rsa = RSA.Create(2048);

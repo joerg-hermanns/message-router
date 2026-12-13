@@ -36,4 +36,22 @@ public sealed class SourceTextTests
         }
         Assert.True(bad.Count == 0, "Garbled characters (file saved with the wrong encoding):\n" + string.Join("\n", bad));
     }
+
+    /// <summary>Log texts are written in plain ASCII in the source too (the log writer would convert them anyway).</summary>
+    [Fact]
+    public void LogCallsAreAscii()
+    {
+        var root = RepoRoot();
+        var call = new System.Text.RegularExpressions.Regex(@"\b(_?log|Log)\.(Info|Warn|Error|Debug|Write)\(|\bSetState\(");
+        var bad = new List<string>();
+        foreach (var f in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(root, f);
+            if (rel.Split(Path.DirectorySeparatorChar).Any(p => p is "bin" or "obj")) continue;
+            var lines = File.ReadAllLines(f);
+            for (int i = 0; i < lines.Length; i++)
+                if (call.IsMatch(lines[i]) && lines[i].Any(c => c > 0x7E)) bad.Add($"{rel}:{i + 1}: {lines[i].Trim()}");
+        }
+        Assert.True(bad.Count == 0, "Log calls with non-ASCII characters:\n" + string.Join("\n", bad));
+    }
 }

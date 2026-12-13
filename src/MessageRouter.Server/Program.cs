@@ -33,7 +33,7 @@ internal sealed class ServerHost : IDisposable
     public async Task RunAsync(CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _restart.Token);
-        Log.Info($"Message Router Server {AppInfo.Version} starting – data folder {DataDir}" +
+        Log.Info($"Message Router Server {AppInfo.Version} starting - data folder {DataDir}" +
                  (Environment.UserInteractive ? "" : " (Windows service)"));
         if (ServiceControl.IsAdmin())
         {
@@ -68,7 +68,7 @@ internal sealed class ServerHost : IDisposable
             using var host = Create(dataDir, console);
             await host.RunAsync(ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested) break;
-            host.Log.Info("Restarting with the new configuration …");
+            host.Log.Info("Restarting with the new configuration ...");
         }
     }
 

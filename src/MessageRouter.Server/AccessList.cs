@@ -175,7 +175,7 @@ public sealed partial class AccessList : IDisposable
         if (mtime != null)
         {
             try { text = File.ReadAllText(_path); }
-            catch (IOException ex) { _log.Error($"Access list {_path} could not be read: {ex.Message} – no restriction"); }
+            catch (IOException ex) { _log.Error($"Access list {_path} could not be read: {ex.Message} - no restriction"); }
         }
         var (enabled, entries, problems) = ParseText(text);
         foreach (var p in problems) _log.Error($"Access list: {p} (ignored)");
@@ -231,7 +231,7 @@ public sealed partial class AccessList : IDisposable
                 var old = _resolved.GetValueOrDefault(name) ?? new Resolved();
                 var keep = old.At != default && now - old.At < StaleMax ? old.Ips : [];
                 if (old.Error is null)
-                    _log.Warn($"Access list: {name} could not be resolved ({ex.Message})" + (keep.Count > 0 ? " – keeping its last addresses for now" : ""));
+                    _log.Warn($"Access list: {name} could not be resolved ({ex.Message})" + (keep.Count > 0 ? " - keeping its last addresses for now" : ""));
                 _resolved[name] = new Resolved { Ips = keep, At = old.At, Tried = now, Error = ex.Message };
             }
         }

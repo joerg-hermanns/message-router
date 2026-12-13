@@ -51,10 +51,10 @@ public sealed class UpdateStore
         if (version is null) throw new ArgumentException($"{source} is not a Message Router client (OriginalFilename {original ?? "?"}).");
         var sigSource = source + UpdateSignature.Extension;
         if (!File.Exists(sigSource))
-            throw new ArgumentException($"{Path.GetFileName(sigSource)} is missing next to {source} – clients only install a signed update.");
+            throw new ArgumentException($"{Path.GetFileName(sigSource)} is missing next to {source} - clients only install a signed update.");
         var sig = File.ReadAllText(sigSource).Trim();
         if (!UpdateSignature.Verify(UpdateSignature.Hash(File.ReadAllBytes(source)), sig))
-            throw new ArgumentException($"{Path.GetFileName(sigSource)} is not a valid release signature of {Path.GetFileName(source)} – clients would refuse it.");
+            throw new ArgumentException($"{Path.GetFileName(sigSource)} is not a valid release signature of {Path.GetFileName(source)} - clients would refuse it.");
         Directory.CreateDirectory(_dir);
         var old = DateTime.UtcNow - SettleTime - TimeSpan.FromSeconds(1);
         var tmp = FilePath + ".tmp";
@@ -88,14 +88,14 @@ public sealed class UpdateStore
             var fi = new FileInfo(FilePath);
             if (!fi.Exists)
             {
-                if (_offer != null) _log.Info("Client update removed – no update offered any more");
+                if (_offer != null) _log.Info("Client update removed - no update offered any more");
                 _offer = null; _problem = null; _seen = (DateTime.MinValue, -1, DateTime.MinValue);
                 return;
             }
             var sfi = new FileInfo(SignaturePath);
             var seen = (fi.LastWriteTimeUtc, fi.Length, sfi.Exists ? sfi.LastWriteTimeUtc : DateTime.MinValue);
             if (seen == _seen) return;
-            if (DateTime.UtcNow - fi.LastWriteTimeUtc < SettleTime) return;          // still being copied – look again later
+            if (DateTime.UtcNow - fi.LastWriteTimeUtc < SettleTime) return;          // still being copied - look again later
             if (sfi.Exists && DateTime.UtcNow - sfi.LastWriteTimeUtc < SettleTime) return;
             _seen = seen;
             _offer = null;
@@ -112,7 +112,7 @@ public sealed class UpdateStore
                 var (version, original) = Check(fi.FullName);
                 if (version is null)
                 {
-                    _problem = $"{FileName} in {_dir} is not a Message Router client (or has no version) – not offered";
+                    _problem = $"{FileName} in {_dir} is not a Message Router client (or has no version) - not offered";
                     _log.Warn(_problem);
                     return;
                 }
@@ -121,14 +121,14 @@ public sealed class UpdateStore
                 if (UpdateSignature.KeyFor(hash, sig) is not { } keyId)
                 {
                     _problem = sig is null
-                        ? $"{FileName} {version} in {_dir} has no release signature ({FileName}{UpdateSignature.Extension}) – not offered"
-                        : $"{FileName}{UpdateSignature.Extension} in {_dir} is not a valid release signature of {FileName} {version} – not offered";
+                        ? $"{FileName} {version} in {_dir} has no release signature ({FileName}{UpdateSignature.Extension}) - not offered"
+                        : $"{FileName}{UpdateSignature.Extension} in {_dir} is not a valid release signature of {FileName} {version} - not offered";
                     _log.Warn(_problem);
                     return;
                 }
                 _offer = new Offer(version, hash, data, sig!, keyId);
                 _problem = null;
-                _log.Info($"Client update offered: version {version} ({data.Length / 1024.0 / 1024:0.0} MB, SHA-256 {hash[..16]}…, signed with release key {keyId}) from {fi.FullName}");
+                _log.Info($"Client update offered: version {version} ({data.Length / 1024.0 / 1024:0.0} MB, SHA-256 {hash[..16]}..., signed with release key {keyId}) from {fi.FullName}");
             }
             catch (IOException ex) { _problem = $"{FileName} could not be read: {ex.Message}"; _seen = (DateTime.MinValue, -1, DateTime.MinValue); }
         }

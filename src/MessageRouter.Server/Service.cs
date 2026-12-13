@@ -30,7 +30,7 @@ internal sealed class RouterService : ServiceBase
             try { await ServerHost.RunLoopAsync(dataDir, console: false, _cts.Token); }
             catch (Exception ex)
             {
-                try { File.AppendAllText(Path.Combine(dataDir, "server.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} ERROR Service stopped because of an error: {ex}{Environment.NewLine}"); } catch { }
+                try { File.AppendAllText(Path.Combine(dataDir, "server.log"), Ascii.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} ERROR Service stopped because of an error: {ex}{Environment.NewLine}"), System.Text.Encoding.ASCII); } catch { }
                 try { EventLog.WriteEntry(Name, $"Message Router stopped because of an error: {ex.Message}", EventLogEntryType.Error); } catch { }
                 Stop();
             }

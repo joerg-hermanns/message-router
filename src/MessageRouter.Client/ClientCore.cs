@@ -92,7 +92,7 @@ public sealed class ClientCore : IDisposable
 
                 if (_link is null)
                 {
-                    SetState(ConnState.Connecting, $"connecting to {Locator.Display} …");
+                    SetState(ConnState.Connecting, $"connecting to {Locator.Display} ...");
                     var link = new ServerLink(_key, new LinkOptions
                     {
                         Server = Locator.Host, Port = Locator.Port, ServerFingerprint = _cfg.ServerFingerprint, PinFile = _cfg.PinFile,
@@ -146,7 +146,7 @@ public sealed class ClientCore : IDisposable
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (ServerKeyMismatchException ex)
             {
-                SetState(ConnState.KeyMismatch, "Server key mismatch – connection refused");
+                SetState(ConnState.KeyMismatch, "Server key mismatch - connection refused");
                 _log.Error(ex.Message);
                 _link?.Dispose(); _link = null;
                 waitSec = 300;
@@ -255,7 +255,7 @@ public sealed class ClientCore : IDisposable
             }
             if (st.SoundHash == LocalSoundHash()) { SoundFile = FindLocalSound(); return; }
             if (st.SoundSize is <= 0 or > Protocol.MaxSoundSize || st.SoundExt is not ("wav" or "mp3")) return;
-            _log.Info($"Downloading alarm sound from server ({st.SoundSize} bytes) …");
+            _log.Info($"Downloading alarm sound from server ({st.SoundSize} bytes) ...");
             var data = new byte[st.SoundSize];
             var offsets = Enumerable.Range(0, (st.SoundSize + Protocol.SoundChunkSize - 1) / Protocol.SoundChunkSize)
                                     .Select(i => i * Protocol.SoundChunkSize).ToList();

@@ -733,6 +733,10 @@ interface – registration, approval, sending to groups, delivery, retries, ackn
 
 ## Troubleshooting
 
+The log files (`server.log` on the server, `client.log` in `%LOCALAPPDATA%\MessageRouter`) are plain 7-bit ASCII,
+so they read the same in every editor and tool: umlauts are spelled out (`ä` → `ae`, `ß` → `ss`), dashes and quotes
+are written as `-` and `"`, other characters (emoji, other scripts) as `?`.
+
 | Symptom | Cause |
 |---|---|
 | tray: *server … unreachable* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |

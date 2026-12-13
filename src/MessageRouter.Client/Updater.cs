@@ -46,7 +46,7 @@ public sealed class Updater
             if (UpdateSignature.KeyFor(hash, st.UpdateSignature) is null)
             {
                 _skip.Add(hash);
-                _log.Warn($"Version {st.UpdateVersion} on the server is not signed with a trusted release key – not installed (SHA-256 {hash[..16]}…)");
+                _log.Warn($"Version {st.UpdateVersion} on the server is not signed with a trusted release key - not installed (SHA-256 {hash[..16]}...)");
                 return;
             }
             if (WhyNot() is { } why)
@@ -70,7 +70,7 @@ public sealed class Updater
         try
         {
             if (new Uri(exe).IsUnc || new DriveInfo(Path.GetPathRoot(exe)!).DriveType == DriveType.Network)
-                return $"it runs from a network folder ({Path.GetDirectoryName(exe)}) – update the file there";
+                return $"it runs from a network folder ({Path.GetDirectoryName(exe)}) - update the file there";
         }
         catch (ArgumentException) { }
         try
@@ -94,10 +94,10 @@ public sealed class Updater
             int wait = spreadSec > 0 ? Random.Shared.Next(spreadSec + 1) : 0;
             if (wait > 0)
             {
-                _log.Info($"Version {version} is available on the server – download in {wait / 60} min {wait % 60} s");
+                _log.Info($"Version {version} is available on the server - download in {wait / 60} min {wait % 60} s");
                 await Task.Delay(TimeSpan.FromSeconds(wait), ct);
             }
-            _log.Info($"Downloading version {version} ({size / 1024.0 / 1024:0.0} MB) …");
+            _log.Info($"Downloading version {version} ({size / 1024.0 / 1024:0.0} MB) ...");
             var sw = Stopwatch.StartNew();
             var data = new byte[size];
             int chunks = (size + Protocol.UpdateChunkSize - 1) / Protocol.UpdateChunkSize;
@@ -131,7 +131,7 @@ public sealed class Updater
                 _log.Warn($"Update not installed: the file from the server is version {fileVersion ?? "?"} of {original ?? "?"}, announced was {version} of {Protocol.ClientOriginalFilename}");
                 return;
             }
-            _log.Info($"Version {version} downloaded, signature and checksum checked in {sw.Elapsed.TotalSeconds:0} s – installed as soon as no message is open");
+            _log.Info($"Version {version} downloaded, signature and checksum checked in {sw.Elapsed.TotalSeconds:0} s - installed as soon as no message is open");
             lock (_lock) { _ready = hash; ReadyVersion = version; }
             _ui.Post(_ => Ready?.Invoke(), null);
         }
@@ -144,7 +144,7 @@ public sealed class Updater
                 n = _failures[hash] = _failures.GetValueOrDefault(hash) + 1;
                 if (n >= 5) _skip.Add(hash);
             }
-            _log.Warn($"Download of version {version} failed ({ex.Message})" + (n >= 5 ? " – not tried again until the next start" : " – tried again later"));
+            _log.Warn($"Download of version {version} failed ({ex.Message})" + (n >= 5 ? " - not tried again until the next start" : " - tried again later"));
         }
         finally { lock (_lock) if (_busy == hash) _busy = null; }
     }
@@ -182,7 +182,7 @@ public sealed class Updater
         }
         catch (Exception ex)
         {
-            _log.Error($"Update to version {ReadyVersion} failed: {ex.Message} – the current version keeps running");
+            _log.Error($"Update to version {ReadyVersion} failed: {ex.Message} - the current version keeps running");
             lock (_lock) { if (_ready != null) _skip.Add(_ready); _ready = null; ReadyVersion = null; }
             try { if (File.Exists(nw)) File.Delete(nw); } catch (IOException) { }
             return false;

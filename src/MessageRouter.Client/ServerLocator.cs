@@ -73,7 +73,7 @@ public sealed class ServerLocator
             }
 
             var note = source is null
-                ? $"No server in DNS (SRV {DnsDiscovery.SrvPrefix}<domain> or TXT {DnsDiscovery.TxtKey}=; searched: {(domains.Count > 0 ? string.Join(", ", domains) : "no DNS domain")}) – using {Show(target)} from the configuration"
+                ? $"No server in DNS (SRV {DnsDiscovery.SrvPrefix}<domain> or TXT {DnsDiscovery.TxtKey}=; searched: {(domains.Count > 0 ? string.Join(", ", domains) : "no DNS domain")}) - using {Show(target)} from the configuration"
                 : $"Server from DNS ({source}): {Show(target)}";
             if (note != _lastNote) { _log.Info(note); _lastNote = note; }
 

@@ -39,7 +39,7 @@ internal static class Program
 
         try { File.Delete(cfg.LogFile + ".2"); } catch (IOException) { }   // left over from versions that kept two old files
         var log = new FileLog(cfg.LogFile, cfg.LogLevel, cfg.LogMaxSizeMb * 1024L * 1024, 1);
-        log.Info($"Start – Message Router client {AppInfo.Version} – {Identity.CurrentUpn()} on {Identity.Machine}, server {cfg.Server} (default port {cfg.Port})");
+        log.Info($"Start - Message Router client {AppInfo.Version} - {Identity.CurrentUpn()} on {Identity.Machine}, server {cfg.Server} (default port {cfg.Port})");
         Updater.AfterStart(args, log);
         Application.ThreadException += (_, e) => log.Error($"UI error: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Error($"Error: {e.ExceptionObject}");
