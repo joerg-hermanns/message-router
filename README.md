@@ -238,6 +238,34 @@ DNS suffix of the computer (e.g. `messagerouter.example.domain`). Create an **A 
 pointing to the server, or configure another name (`"server": "…"` in the client settings). An IP address
 (`"server": "10.0.0.5"`) and another port (`"server": "messagerouter.example.domain:5000"`) work as well.
 
+### Finding the server via DNS (moving the server)
+
+Clients from 1.4.0 on also **look the server up in DNS** themselves – at every start, when the server is
+unreachable (at most once a minute), after a network change and every hour while connected. They search the DNS
+domain of the computer, of the user and of the network connections, each with its parent domains (nearest first),
+and per domain:
+
+1. an **SRV record** `_mrouter._udp.<domain>` – target and port (lowest priority, then highest weight);
+2. a **TXT record** on the domain itself: `MESSAGEROUTER=<server>` or `MESSAGEROUTER=<server>:<port>`.
+
+```powershell
+# on a DNS server (as DNS admin) – either one is enough
+Add-DnsServerResourceRecord -ZoneName example.domain -Srv -Name "_mrouter._udp" -DomainName "messagerouter.example.domain" -Port 47800 -Priority 0 -Weight 0
+Add-DnsServerResourceRecord -ZoneName example.domain -Name "@" -Txt -DescriptiveText "MESSAGEROUTER=messagerouter.example.domain"
+Resolve-DnsName _mrouter._udp.example.domain -Type SRV                 # check from a client
+```
+
+A server found there is used and **written into the user's `client.json`** (`server`, `port`), connected clients
+switch to it within the hour (or when the old one goes down). Without such a record the client uses the server from
+its configuration – after an earlier find the server found then. `client.log` and *About* show where the server
+came from. Off with `"serverFromDns": false`, or with `--server` on the command line.
+
+**Moving the server:** install the new server with the **data folder of the old one** (`C:\ProgramData\MessageRouter`:
+database, server key, settings), then change the DNS record. The clients keep checking the server key they
+remember – DNS only says *where* the server is, so a wrong record cannot redirect them to another server. A new
+server with a new key is refused (*Server key mismatch*) until the clients forget the old key
+(`MessageRouter.exe --reset-server-key`, or `serverFingerprint` with the new one).
+
 ## Clients
 
 `MessageRouter.exe` is started from any folder – a share, `C:\Tools`, the user's desktop. It needs no installation
@@ -251,6 +279,7 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   {
     "server": "messagerouter.example.domain",
     "port": 47800,
+    "serverFromDns": true,       // look the server up in DNS first (SRV _mrouter._udp / TXT MESSAGEROUTER=), see DNS
     "serverFingerprint": "",     // optional: pin the server key (MessageRouterServer fingerprint)
     "fontSize": 10,
     "centerCritical": true,      // CRITICAL in the middle of the screen
@@ -351,17 +380,11 @@ the version lying next to it and starts it:
 }
 ```
 
-`server` empty (or missing) = look it up in DNS: a **TXT record** on the DNS domain of the computer (or of the user;
-parent domains are asked, too) with the text `MESSAGEROUTER=messagerouter.example.domain` (optionally
-`MESSAGEROUTER=name:port`). So one JSON fits every location – create the record once per domain:
-
-```powershell
-# on a DNS server (as DNS admin) – "@" = the zone itself
-Add-DnsServerResourceRecord -ZoneName example.domain -Name "@" -Txt -DescriptiveText "MESSAGEROUTER=messagerouter.example.domain"
-Resolve-DnsName example.domain -Type TXT          # check from a client
-```
-
-The value found is written into the user's configuration like a server from the JSON.
+`server` empty (or missing) = look it up in DNS: an **SRV record** `_mrouter._udp.<domain>` or a **TXT record**
+`MESSAGEROUTER=messagerouter.example.domain` (optionally `MESSAGEROUTER=name:port`) on the DNS domain of the
+computer (or of the user; parent domains are asked, too) – see [Finding the server via DNS](#finding-the-server-via-dns-moving-the-server).
+So one JSON fits every location. The value found is written into the user's configuration like a server from the
+JSON; the client itself keeps checking DNS afterwards.
 `fingerprint` empty = remember the server key on first contact; `historyDays` null = keep the current setting;
 `allowExit` false (the default here) = the user cannot end the client (autostart is then always on); `installDir` must be writable by the user.
 
@@ -666,6 +689,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **Replay protection** | Each message carries a random id and a timestamp: ±10 minutes and every id only once. Repeated requests get the cached answer, nothing is executed twice. |
 | **No amplification** | The only unencrypted request (asking for the server key) must be padded to 128 bytes – larger than the answer. |
 | **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
+| **Server from DNS** | DNS (SRV / TXT) only gives the address; the client still checks the server key it remembers (or `serverFingerprint`), so a forged record leads to *Server key mismatch*, not to another server. |
 | **Client update** | Only via the encrypted channel of the trusted server, and only with a valid release signature (ECDSA P-256, public key built into the client, private key never on the server). Size, SHA-256, program name and a higher version are checked before the client replaces itself. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
 | **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |

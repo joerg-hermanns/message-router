@@ -27,6 +27,11 @@ public sealed class ClientConfig
     public bool AutoUpdate { get; init; } = true;
     /// <summary>false: the user cannot end the client (no "Exit" in the menu, autostart not switchable).</summary>
     public bool AllowExit { get; init; } = true;
+    /// <summary>
+    /// Look the server up in DNS (SRV _mrouter._udp / TXT MESSAGEROUTER=) and use it instead of <see cref="Server"/>;
+    /// <see cref="Server"/> is the fallback. Off when --server is given on the command line.
+    /// </summary>
+    public bool ServerFromDns { get; init; } = true;
 
     /// <summary>Server and port the client actually connects to ("name:port" in server wins over port).</summary>
     public (string Host, int Port) Endpoint
@@ -84,6 +89,7 @@ public sealed class ClientConfig
             AllowExit = o.Bool("allowExit", true),
             LogMaxSizeMb = Math.Clamp(o.Int("logMaxSizeMb", 16), 1, 1024),
             AutoUpdate = o.Bool("autoUpdate", true),
+            ServerFromDns = Arg("--server") is null && o.Bool("serverFromDns", true),
         };
     }
 }

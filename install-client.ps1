@@ -2,8 +2,9 @@
 .SYNOPSIS
     Installs or updates the Message Router client for the logged-on user – no administrator rights needed.
 .DESCRIPTION
-    Reads install-client.json (next to this script). Without "server" there, the server is taken from a DNS TXT record
-    "MESSAGEROUTER=<server>" of the computer's (or user's) DNS domain. Then:
+    Reads install-client.json (next to this script). Without "server" there, the server is taken from DNS: an SRV
+    record _mrouter._udp.<domain> or a TXT record "MESSAGEROUTER=<server>" of the computer's (or user's) DNS domain.
+    (The client itself looks there again at every start, so a server that moves is found without a new install.) Then:
       1. ends a running client of this user (clean exit, forced after 15 seconds),
       2. copies MessageRouter.exe into a folder the user can write (default %LOCALAPPDATA%\Programs\MessageRouter),
       3. sets server, port, optional fingerprint, history days and allowExit for this user
@@ -48,15 +49,24 @@ function Get-DnsDomains {
     return $list
 }
 
-# Server from DNS: TXT record "MESSAGEROUTER=messagerouter.example.local" (optionally "name:port") on the domain.
+# Server from DNS, nearest domain first: SRV record _mrouter._udp.<domain> (target, port), else
+# TXT record "MESSAGEROUTER=messagerouter.example.local" (optionally "name:port") on the domain.
 function Find-ServerInDns {
     foreach ($domain in Get-DnsDomains) {
+        try {
+            $srv = @(Resolve-DnsName -Name "_mrouter._udp.$domain" -Type SRV -DnsOnly -ErrorAction Stop |
+                     Where-Object { $_.Type -eq 'SRV' -and $_.NameTarget -and $_.NameTarget -ne '.' } |
+                     Sort-Object Priority, @{ e = { $_.Weight }; Descending = $true }, NameTarget)
+            if ($srv.Count -gt 0) {
+                return [pscustomobject]@{ Server = $srv[0].NameTarget.TrimEnd('.'); Port = [int]$srv[0].Port; Domain = $domain; Record = "SRV _mrouter._udp.$domain" }
+            }
+        } catch { }          # no SRV record
         try { $records = @(Resolve-DnsName -Name $domain -Type TXT -DnsOnly -ErrorAction Stop | Where-Object { $_.Type -eq 'TXT' }) }
         catch { continue }   # no TXT records / domain not resolvable
         foreach ($r in $records) {
             foreach ($text in @($r.Strings)) {
                 if ($text -match '^\s*MESSAGEROUTER\s*=\s*(\S+)\s*$') {
-                    return [pscustomobject]@{ Server = $Matches[1]; Domain = $domain }
+                    return [pscustomobject]@{ Server = $Matches[1]; Port = 0; Domain = $domain; Record = "TXT $domain" }
                 }
             }
         }
@@ -109,17 +119,18 @@ try {
     }
 
     $server = ([string]$cfg.server).Trim()
+    $found = $null
     if ($server -eq 'messagerouter.example.local') { throw "Please enter the server in $Config (""server""), or leave it empty to look it up in DNS." }
     if (-not $server) {
-        # no server in the JSON: TXT record MESSAGEROUTER=<server> of the domain
+        # no server in the JSON: SRV record _mrouter._udp.<domain> or TXT record MESSAGEROUTER=<server>
         $found = Find-ServerInDns
         if (-not $found) {
-            throw "No server in $Config and no DNS TXT record ""MESSAGEROUTER=<server>"" found (asked: $((Get-DnsDomains) -join ', '))."
+            throw "No server in $Config and no DNS record (SRV _mrouter._udp.<domain> or TXT ""MESSAGEROUTER=<server>"") found (asked: $((Get-DnsDomains) -join ', '))."
         }
         $server = $found.Server
-        Write-Step "Server from DNS (TXT record of $($found.Domain)): $server"
+        Write-Step "Server from DNS ($($found.Record)): $server$(if ($found.Port) { ":$($found.Port)" })"
     }
-    $port = if ($cfg.port) { [int]$cfg.port } else { 47800 }
+    $port = if ($found -and $found.Port) { $found.Port } elseif ($cfg.port) { [int]$cfg.port } else { 47800 }
     if ($port -lt 1 -or $port -gt 65535) { throw "Invalid port in ${Config}: $port" }
     if (-not (Test-Path $source)) { throw "MessageRouter.exe not found next to the installer: $source" }
 

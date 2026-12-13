@@ -3,6 +3,8 @@
   // Each user may override single values in %LOCALAPPDATA%\MessageRouter\client.json.
   "server": "messagerouter.example.domain",   // DNS name (A record or CNAME), IP address, optionally "name:port"
   "port": 47800,
+  "serverFromDns": true,                  // look the server up in DNS first (SRV _mrouter._udp.<domain> or TXT MESSAGEROUTER=<server>);
+                                          // found: used and saved in client.json – not found: "server" above
   "serverFingerprint": "",                // optional: fingerprint of the server key (MessageRouterServer fingerprint); empty = remember on first contact
   "fontSize": 10,
   "centerCritical": true,                 // CRITICAL messages in the middle of the screen

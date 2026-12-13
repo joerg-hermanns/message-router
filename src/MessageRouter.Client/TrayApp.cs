@@ -236,7 +236,9 @@ internal sealed class TrayApp : ApplicationContext
             new("Connection",
             [
                 new("Status", _core.StateText),
-                new("Server", _cfg.Server + (_core.ServerEndPoint is { } ep ? $"   ({ep})" : "")),
+                new("Server", _core.Locator.Display + (_core.ServerEndPoint is { } ep ? $"   ({ep})" : "")),
+                new("Server from", _core.Locator.Source is { } src ? $"DNS: {src}"
+                                   : _cfg.ServerFromDns ? "configuration (no DNS record found)" : "configuration (DNS lookup off)"),
                 new("Local UDP port", _core.LocalPort.ToString(), true),
                 new("Addresses", string.Join(", ", Net.LocalAddresses()), true),
             ]),

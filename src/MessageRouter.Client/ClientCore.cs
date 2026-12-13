@@ -38,6 +38,8 @@ public sealed class ClientCore : IDisposable
     public RightsMsg? Rights { get; private set; }
     /// <summary>Self update (newer client version from the server).</summary>
     public Updater Updater { get; }
+    /// <summary>The server in use (from DNS or the configuration).</summary>
+    public ServerLocator Locator { get; }
     public event Action? RightsChanged;
     public event Action? StateChanged;
     public event Action<HistoryEntry>? MessageArrived;
@@ -53,6 +55,7 @@ public sealed class ClientCore : IDisposable
         if (created) _log.Info($"New client key generated: {_key.Fingerprint}");
         SoundFile = FindLocalSound();
         Updater = new Updater(cfg, log, ui);
+        Locator = new ServerLocator(cfg, log);
     }
 
     public void Start()
@@ -63,7 +66,7 @@ public sealed class ClientCore : IDisposable
 
     public void Reconnect() { _link?.Dispose(); _link = null; _kick.Release(); }
 
-    private void OnNetworkChanged(object? s, EventArgs e) => _kick.Release();
+    private void OnNetworkChanged(object? s, EventArgs e) { Locator.Invalidate(); _kick.Release(); }
 
     private void SetState(ConnState st, string text)
     {
@@ -82,12 +85,17 @@ public sealed class ClientCore : IDisposable
             int waitSec = 25;
             try
             {
+                // where the server is: DNS before connecting (again after a minute while it is unreachable), and
+                // every hour while connected – a server that moved is then used without a restart
+                if (_link is null) Locator.Refresh(TimeSpan.FromMinutes(1));
+                else if (Locator.Refresh(TimeSpan.FromHours(1))) { _link.Dispose(); _link = null; }
+
                 if (_link is null)
                 {
-                    SetState(ConnState.Connecting, $"connecting to {_cfg.Server} …");
+                    SetState(ConnState.Connecting, $"connecting to {Locator.Display} …");
                     var link = new ServerLink(_key, new LinkOptions
                     {
-                        Server = _cfg.Server, Port = _cfg.Port, ServerFingerprint = _cfg.ServerFingerprint, PinFile = _cfg.PinFile,
+                        Server = Locator.Host, Port = Locator.Port, ServerFingerprint = _cfg.ServerFingerprint, PinFile = _cfg.PinFile,
                     }, _log);
                     link.Unsolicited += OnUnsolicited;
                     link.UnknownKey += () => { _needRegister = true; _kick.Release(); };
@@ -119,7 +127,7 @@ public sealed class ClientCore : IDisposable
                 switch (status.Status)
                 {
                     case RegStatus.Approved:
-                        SetState(ConnState.Online, $"connected to {_cfg.Server}");
+                        SetState(ConnState.Online, $"connected to {Locator.Display}");
                         await FlushOutbox(ct);
                         await SyncSound(status, ct);
                         await SyncRights(status, ct);
@@ -150,7 +158,7 @@ public sealed class ClientCore : IDisposable
                 if (failures >= 2 || _link is null)
                 {
                     _link?.Dispose(); _link = null;
-                    SetState(ConnState.Offline, $"server {_cfg.Server} unreachable");
+                    SetState(ConnState.Offline, $"server {Locator.Display} unreachable");
                 }
                 waitSec = Math.Min(5 * failures, 60);
             }
