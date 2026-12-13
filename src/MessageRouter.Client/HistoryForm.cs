@@ -18,7 +18,8 @@ internal sealed class HistoryForm : Form
         _store = store;
         _fontSize = fontSize;
         Text = "Message Router – Message history";
-        Size = new Size(900, 600);
+        Size = new Size(1000, 620);
+        MinimumSize = new Size(640, 400);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9f);
         Icon = Art.TrayIcon(ConnState.Online, 0);
