@@ -29,12 +29,15 @@ internal sealed class HistoryForm : Form
             View = View.Details, FullRowSelect = true, MultiSelect = false, Dock = DockStyle.Fill, SmallImageList = _icons,
             HideSelection = false,
         };
-        _list.Columns.Add("Received", 130);
-        _list.Columns.Add("Severity", 80);
-        _list.Columns.Add("From", 140);
-        _list.Columns.Add("Subject / Text", 380);
-        _list.Columns.Add("Status", 110);
+        // the severity icon belongs to the first column (ListView shows images only there), so severity comes first;
+        // the widths are calculated from the contents in FitColumns
+        _list.Columns.Add("Severity");
+        _list.Columns.Add("Received");
+        _list.Columns.Add("From");
+        _list.Columns.Add("Subject / Text");
+        _list.Columns.Add("Status");
         _list.SelectedIndexChanged += (_, _) => ShowSelected();
+        _list.ClientSizeChanged += (_, _) => FitSubject();
 
         _detail = new RichTextBox { ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Color.White };
         var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 260 };
@@ -49,6 +52,9 @@ internal sealed class HistoryForm : Form
         FormClosed += (_, _) => _store.Changed -= OnChanged;
     }
 
+    // the first Fill runs before the window exists – measure again once it does
+    protected override void OnLoad(EventArgs e) { base.OnLoad(e); FitColumns(); }
+
     private void OnChanged() { if (IsHandleCreated) BeginInvoke(Fill); }
 
     private void Fill()
@@ -60,15 +66,48 @@ internal sealed class HistoryForm : Form
         {
             var preview = (string.IsNullOrWhiteSpace(h.Title) ? "" : h.Title + " – ") + Markup.ToPlain(h.Text, h.Format).Replace('\n', ' ');
             var item = new ListViewItem([
-                Protocol.FromUnixMs(h.ReceivedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
-                h.Severity.Upper(), h.From, preview.Length > 120 ? preview[..120] + "…" : preview, StateDe(h),
+                h.Severity.Upper(), Protocol.FromUnixMs(h.ReceivedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm"), h.From, preview.Length > 120 ? preview[..120] + "…" : preview, StateDe(h),
             ]) { Tag = h.MsgId, ImageKey = h.Severity.ToString() };
-            if (h.State == "open") item.Font = new Font(_list.Font, FontStyle.Bold);
+            if (h.State == "open") item.Font = _bold;
             _list.Items.Add(item);
             if (h.MsgId == selected) item.Selected = true;
         }
+        FitColumns();
         _list.EndUpdate();
         if (_list.SelectedItems.Count == 0 && _list.Items.Count > 0) _list.Items[0].Selected = true;
+    }
+
+    private Font? _boldFont;
+    private Font _bold => _boldFont ??= new Font(_list.Font, FontStyle.Bold);
+
+    /// <summary>Severity, date, sender and status as wide as their widest entry (open messages are bold);
+    /// the subject column takes the rest of the width.</summary>
+    private void FitColumns()
+    {
+        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        int pad = LogicalToDeviceUnits(18);
+        int Width(int col, int max)
+        {
+            int w = TextRenderer.MeasureText(_list.Columns[col].Text, _list.Font, Size.Empty, flags).Width;
+            foreach (ListViewItem it in _list.Items)
+                w = Math.Max(w, TextRenderer.MeasureText(it.SubItems[col].Text, it.Font ?? _list.Font, Size.Empty, flags).Width);
+            return Math.Min(w + pad, max);
+        }
+        // first column: icon + text; at least "CRITICAL" in bold, so it does not jump when the list changes
+        int sev = Math.Max(Width(0, int.MaxValue), TextRenderer.MeasureText("CRITICAL", _bold, Size.Empty, flags).Width + pad)
+                  + _icons.ImageSize.Width + LogicalToDeviceUnits(6);
+        _list.Columns[0].Width = sev;
+        _list.Columns[1].Width = Math.Max(Width(1, int.MaxValue), TextRenderer.MeasureText("2000-00-00 00:00", _bold, Size.Empty, flags).Width + pad);
+        _list.Columns[2].Width = Width(2, LogicalToDeviceUnits(280));
+        _list.Columns[4].Width = Width(4, LogicalToDeviceUnits(220));
+        FitSubject();
+    }
+
+    private void FitSubject()
+    {
+        int used = 0;
+        for (int i = 0; i < _list.Columns.Count; i++) if (i != 3) used += _list.Columns[i].Width;
+        _list.Columns[3].Width = Math.Max(LogicalToDeviceUnits(200), _list.ClientSize.Width - used - 4);
     }
 
     private static string StateDe(HistoryEntry h) => h.State switch
