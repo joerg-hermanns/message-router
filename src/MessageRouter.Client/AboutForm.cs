@@ -1,0 +1,93 @@
+using System.Drawing;
+using System.Text;
+using MessageRouter.Shared;
+
+namespace MessageRouter.Client;
+
+/// <summary>Tray menu "About …": connection, identity and keys of this client – in aligned sections, copyable.</summary>
+internal sealed class AboutForm : Form
+{
+    /// <summary>One line: label, value; <c>Mono</c> = fixed-width font (IDs, keys, addresses).</summary>
+    public sealed record Row(string Label, string Value, bool Mono = false);
+    public sealed record Section(string Title, IReadOnlyList<Row> Rows);
+
+    public AboutForm(string version, IReadOnlyList<Section> sections)
+    {
+        Text = "Message Router – About";
+        Font = new Font("Segoe UI", 9f);
+        Icon = Art.TrayIcon(ConnState.Online, 0);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        ShowInTaskbar = true;
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(18, 14, 18, 12);
+        BackColor = SystemColors.Window;
+
+        var mono = new Font("Consolas", 9.5f);
+        var bold = new Font(Font, FontStyle.Bold);
+        const int valueWidth = 560;
+
+        var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, valueWidth));
+
+        // header: icon, name, version
+        var head = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
+        head.Controls.Add(new PictureBox { Image = Art.TrayIcon(ConnState.Online, 0).ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(32, 32), Margin = new Padding(0, 2, 10, 0) });
+        head.Controls.Add(new Label { Text = "Message Router", AutoSize = true, Font = new Font("Segoe UI", 15f, FontStyle.Bold), Margin = new Padding(0, 2, 8, 0) });
+        head.Controls.Add(new Label { Text = "Version " + version, AutoSize = true, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 10f), Margin = new Padding(0, 12, 0, 0) });
+        grid.Controls.Add(head, 0, 0);
+        grid.SetColumnSpan(head, 2);
+
+        int row = 1;
+        foreach (var s in sections)
+        {
+            var title = new Label { Text = s.Title, AutoSize = true, Font = bold, ForeColor = Color.FromArgb(0, 84, 166), Margin = new Padding(0, 12, 0, 4) };
+            grid.Controls.Add(title, 0, row);
+            grid.SetColumnSpan(title, 2);
+            row++;
+            foreach (var r in s.Rows)
+            {
+                grid.Controls.Add(new Label { Text = r.Label, AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(12, 3, 16, 3) }, 0, row);
+                grid.Controls.Add(new Label
+                {
+                    Text = string.IsNullOrEmpty(r.Value) ? "–" : r.Value, AutoSize = true, UseMnemonic = false,
+                    Font = r.Mono ? mono : Font, MaximumSize = new Size(valueWidth, 0), Margin = new Padding(0, r.Mono ? 2 : 3, 0, 3),
+                }, 1, row);
+                row++;
+            }
+        }
+
+        var copy = new Button { Text = "Copy to clipboard", AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
+        copy.Click += (_, _) =>
+        {
+            var sb = new StringBuilder($"Message Router {version}\r\n");
+            foreach (var s in sections)
+            {
+                sb.Append("\r\n").Append(s.Title).Append("\r\n");
+                foreach (var r in s.Rows) sb.Append($"  {r.Label + ":",-18} {r.Value}\r\n");
+            }
+            try { Clipboard.SetText(sb.ToString()); copy.Text = "Copied"; } catch (Exception) { /* clipboard busy */ }
+        };
+        var ok = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(80, 0), DialogResult = DialogResult.OK, Margin = Padding.Empty };
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 16, 0, 0) };
+        buttons.Controls.Add(ok);
+        buttons.Controls.Add(copy);
+        grid.Controls.Add(buttons, 0, row);
+        grid.SetColumnSpan(buttons, 2);
+
+        Controls.Add(grid);
+        AcceptButton = ok;
+        CancelButton = ok;
+    }
+
+    /// <summary>"8445 BC60 … (16 groups)" in two lines of 8 groups, so it does not wrap anywhere.</summary>
+    public static string TwoLines(string? fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint)) return "–";
+        var g = fingerprint.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return g.Length <= 8 ? fingerprint : string.Join(' ', g.Take(8)) + "\n" + string.Join(' ', g.Skip(8));
+    }
+}

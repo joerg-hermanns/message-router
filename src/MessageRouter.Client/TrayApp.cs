@@ -210,21 +210,36 @@ internal sealed class TrayApp : ApplicationContext
         _history.Show();
     }
 
+    private AboutForm? _about;
+
     private void ShowInfo()
     {
-        var text =
-            $"User (UPN):       {_core.Upn}\n" +
-            $"Computer:         {_core.Machine}\n" +
-            $"Status:           {_core.StateText}\n" +
-            $"Server:           {_cfg.Server}  ({_core.ServerEndPoint ?? "–"})\n" +
-            $"Local UDP port:   {_core.LocalPort}\n" +
-            $"Addresses:        {string.Join(", ", Net.LocalAddresses())}\n\n" +
-            $"Client ID:        {_core.KeyShortId}\n" +
-            $"Client key:       {_core.KeyFingerprint}\n" +
-            $"Server key:       {_core.ServerFingerprint ?? "–"}\n\n" +
-            $"Data folder:      {_cfg.DataDir}\n" +
-            $"Version:          {AppInfo.Version}";
-        MessageBox.Show(text, "Message Router – About", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (_about is { IsDisposed: false }) { _about.Activate(); return; }
+        var sections = new List<AboutForm.Section>
+        {
+            new("Connection",
+            [
+                new("Status", _core.StateText),
+                new("Server", _cfg.Server + (_core.ServerEndPoint is { } ep ? $"   ({ep})" : "")),
+                new("Local UDP port", _core.LocalPort.ToString(), true),
+                new("Addresses", string.Join(", ", Net.LocalAddresses()), true),
+            ]),
+            new("This client",
+            [
+                new("User (UPN)", _core.Upn),
+                new("Computer", _core.Machine),
+                new("Client ID", _core.KeyShortId, true),
+                new("Client key", AboutForm.TwoLines(_core.KeyFingerprint), true),
+                new("Server key", AboutForm.TwoLines(_core.ServerFingerprint), true),
+            ]),
+            new("Installation",
+            [
+                new("Program", Environment.ProcessPath ?? ""),
+                new("Data folder", _cfg.DataDir),
+            ]),
+        };
+        _about = new AboutForm(AppInfo.Version, sections);
+        _about.Show();
     }
 
     private static bool AutostartEnabled()
