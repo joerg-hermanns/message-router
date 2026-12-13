@@ -182,15 +182,21 @@ public sealed class Db : IDisposable
         JsonSerializer.Deserialize(r.GetString(5), DbJson.Default.ListString) ?? [], NS(r, 6), r.GetString(7),
         r.GetInt64(8), r.GetInt64(9), r.GetInt64(10) != 0);
 
-    /// <summary>Creates or refreshes a session. Returns true if it is new or was offline (= just came online).</summary>
+    /// <summary>Creates or refreshes a session. Returns true if it is new or was offline (= just came online).
+    /// <paramref name="replaced"/>: sessions of the same client key from an earlier start that were removed
+    /// (only with <paramref name="replaceOthers"/> – a client registers once per start).</summary>
     public bool UpsertSession(string instanceId, string keyId, string upn, string machine, int port, List<string> addresses,
-                              string observed, string version)
+                              string observed, string version, bool replaceOthers, out int replaced)
     {
         bool cameOnline = false;
+        int removed = 0;
         var now = Protocol.Now;
         var addrJson = JsonSerializer.Serialize(addresses, DbJson.Default.ListString);
         InTransaction(() =>
         {
+            // one entry per client (key): a new start of the client replaces the entries of its earlier starts
+            if (replaceOthers)
+                removed = Exec("DELETE FROM sessions WHERE key_id=$k AND instance_id<>$i", ("$k", keyId), ("$i", instanceId));
             var existing = Query($"SELECT {SesCols} FROM sessions WHERE instance_id=$i", MapSes, ("$i", instanceId)).FirstOrDefault();
             if (existing is null)
             {
@@ -212,6 +218,7 @@ public sealed class Db : IDisposable
                     """, ("$p", port), ("$a", addrJson), ("$o", observed), ("$t", now), ("$i", instanceId));
             }
         });
+        replaced = removed;
         return cameOnline;
     }
 

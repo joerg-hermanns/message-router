@@ -201,8 +201,10 @@ public sealed class RouterServer : IDisposable
         if (reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved)
         {
             bool online = _db.UpsertSession(Clean(m.InstanceId, 64), keyHex, reg.Identity, machine, m.Port,
-                                            CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20));
-            if (online) _log.Info($"Client online: {reg.Identity} on {machine} (port {m.Port}, {from.Address})");
+                                            CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20),
+                                            replaceOthers: true, out int replaced);
+            if (online) _log.Info($"Client online: {reg.Identity} on {machine} (port {m.Port}, {from.Address})" +
+                                  (replaced > 0 ? " – replaces the entry of its previous start" : ""));
             _wake.Release();
         }
         Answer(keyHex, pk, keyId, m, from, StatusFor(reg));
@@ -261,7 +263,7 @@ public sealed class RouterServer : IDisposable
                 if (approved && c.Reg.Kind == Kinds.Client)
                 {
                     bool online = _db.UpsertSession(Clean(hb.InstanceId, 64), c.KeyHex, c.Reg.Identity, c.Reg.Machine, hb.Port,
-                                                    CleanAddresses(hb.Addresses), c.From.ToString(), "");
+                                                    CleanAddresses(hb.Addresses), c.From.ToString(), "", replaceOthers: false, out _);
                     if (online) { _log.Info($"Client back online: {c.Reg.Identity} on {c.Reg.Machine}"); _wake.Release(); }
                 }
                 Answer(c, StatusFor(c.Reg));
