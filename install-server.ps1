@@ -22,7 +22,7 @@
     Running it again = update: the service is stopped, the new EXE copied and the service started again.
     server.json, groups.json, keys, approvals and history are kept.
 
-    Client update: MessageRouter.exe from the same folder is put into the update folder of the server
+    Client update: MessageRouter.exe (with its signature MessageRouter.exe.sig) from the same folder is put into the update folder of the server
     (data folder\update). Clients with an older version download it and update themselves. -NoClientUpdate skips this.
 
     If the script is not started as administrator, it asks for elevation via UAC.
@@ -148,8 +148,12 @@ if ($SoundFile) { Invoke-Server @('sound', 'set', $SoundFile) }
 $clientExe = Join-Path $Source 'MessageRouter.exe'
 $clientUpdate = ''
 if (-not $NoClientUpdate -and (Test-Path -LiteralPath $clientExe)) {
-    Invoke-Server @('client-update', 'set', $clientExe)
-    $clientUpdate = (Get-Item -LiteralPath $clientExe).VersionInfo.ProductVersion -replace '\+.*$', ''
+    if (Test-Path -LiteralPath "$clientExe.sig") {
+        Invoke-Server @('client-update', 'set', $clientExe)
+        $clientUpdate = (Get-Item -LiteralPath $clientExe).VersionInfo.ProductVersion -replace '\+.*$', ''
+    } else {
+        Write-Warning "MessageRouter.exe.sig is missing in $Source - the client is not offered as an update (clients only install a signed one)."
+    }
 }
 
 if (-not $NoStart) {

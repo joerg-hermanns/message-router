@@ -4,6 +4,8 @@
     <IsPackable>false</IsPackable>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
+    <!-- the client (self-contained EXE) is referenced for its MessageRouter.dll: a real client file for the update tests -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
@@ -13,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MessageRouter.Shared\MessageRouter.Shared.csproj" />
     <ProjectReference Include="..\..\src\MessageRouter.Server\MessageRouter.Server.csproj" />
+    <ProjectReference Include="..\..\src\MessageRouter.Client\MessageRouter.Client.csproj" />
   </ItemGroup>
 </Project>

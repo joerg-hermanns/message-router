@@ -134,6 +134,8 @@ public sealed class StatusMsg : ProtoMsg
     public string? UpdateVersion { get; set; }
     public string? UpdateHash { get; set; }
     public int UpdateSize { get; set; }
+    /// <summary>Release signature of the update (MessageRouter.exe.sig); clients install only a validly signed one.</summary>
+    public string? UpdateSignature { get; set; }
     /// <summary>Clients wait a random time up to this before they download, so not all load at once.</summary>
     public int UpdateSpreadSeconds { get; set; }
 }

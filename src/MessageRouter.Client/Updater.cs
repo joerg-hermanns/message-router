@@ -1,13 +1,14 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using MessageRouter.Shared;
 
 namespace MessageRouter.Client;
 
 /// <summary>
 /// Self update: the server announces the newest client version (version, SHA-256, size) in its status answer, inside the
-/// encrypted channel with the pinned server key. A client with an older version downloads it in chunks, checks size,
-/// SHA-256, program name and version, puts it next to the running EXE as MessageRouter.exe.new and reports
+/// encrypted channel with the pinned server key, plus the release signature of the file. The signature must come from a
+/// release key built into this client (<see cref="UpdateSignature"/>) – the server cannot make one, so neither a file put
+/// into its update folder nor a server that was taken over can install a program. A client with an older version
+/// downloads the file in chunks, checks size, SHA-256 (covered by the signature), program name and version, puts it next to the running EXE as MessageRouter.exe.new and reports
 /// <see cref="Ready"/>. <see cref="Apply"/> (called by the tray when no message is open) swaps the files and starts
 /// the new version, which waits until this process has ended.
 /// </summary>
@@ -42,6 +43,12 @@ public sealed class Updater
         lock (_lock)
         {
             if (hash == _busy || hash == _ready || _skip.Contains(hash)) return;
+            if (UpdateSignature.KeyFor(hash, st.UpdateSignature) is null)
+            {
+                _skip.Add(hash);
+                _log.Warn($"Version {st.UpdateVersion} on the server is not signed with a trusted release key – not installed (SHA-256 {hash[..16]}…)");
+                return;
+            }
             if (WhyNot() is { } why)
             {
                 _skip.Add(hash);
@@ -110,7 +117,8 @@ public sealed class Updater
                 }
             }
             await Task.WhenAll(Enumerable.Range(0, Parallel).Select(_ => Worker()));
-            if (Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() != hash) throw new IOException("checksum mismatch");
+            // the signature was checked for this hash before the download
+            if (UpdateSignature.Hash(data) != hash) throw new IOException("checksum mismatch");
 
             var path = NewPath!;
             if (File.Exists(path)) File.Delete(path);
@@ -123,7 +131,7 @@ public sealed class Updater
                 _log.Warn($"Update not installed: the file from the server is version {fileVersion ?? "?"} of {original ?? "?"}, announced was {version} of {Protocol.ClientOriginalFilename}");
                 return;
             }
-            _log.Info($"Version {version} downloaded and checked in {sw.Elapsed.TotalSeconds:0} s â€“ installed as soon as no message is open");
+            _log.Info($"Version {version} downloaded, signature and checksum checked in {sw.Elapsed.TotalSeconds:0} s â€“ installed as soon as no message is open");
             lock (_lock) { _ready = hash; ReadyVersion = version; }
             _ui.Post(_ => Ready?.Invoke(), null);
         }

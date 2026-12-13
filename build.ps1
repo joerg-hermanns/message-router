@@ -4,8 +4,13 @@
 .EXAMPLE
     .\build.ps1            # tests + publish
     .\build.ps1 -NoTest
+    .\build.ps1 -SigningKey D:\keys\release-signing-key.pem
+.NOTES
+    MessageRouter.exe is signed with the release signing key (MessageRouter.exe.sig); clients only install a signed
+    update. Key: -SigningKey, else $env:MR_SIGNING_KEY, else %USERPROFILE%\.message-router\release-signing-key.pem.
+    Without the key the build works, but the client cannot be offered as an update (tools\sign-release.cs).
 #>
-param([switch]$NoTest, [string]$Out = (Join-Path $PSScriptRoot 'dist'))
+param([switch]$NoTest, [string]$Out = (Join-Path $PSScriptRoot 'dist'), [string]$SigningKey)
 $ErrorActionPreference = 'Stop'
 $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
 if (-not $dotnet -and (Test-Path "$env:USERPROFILE\.dotnet\dotnet.exe")) { $dotnet = "$env:USERPROFILE\.dotnet\dotnet.exe" }
@@ -37,6 +42,16 @@ try {
     }
     Get-ChildItem (Join-Path $Out 'tmp') -Filter *.exe | Move-Item -Destination $Out
     Remove-Item -Recurse -Force (Join-Path $Out 'tmp')
+
+    # release signature of the client (self update)
+    if (-not $SigningKey) { $SigningKey = $env:MR_SIGNING_KEY }
+    if (-not $SigningKey) { $SigningKey = Join-Path $env:USERPROFILE '.message-router\release-signing-key.pem' }
+    if (Test-Path -LiteralPath $SigningKey) {
+        & $dotnet run (Join-Path $PSScriptRoot 'tools\sign-release.cs') -- sign (Join-Path $Out 'MessageRouter.exe') --key $SigningKey
+        if ($LASTEXITCODE -ne 0) { throw 'Signing MessageRouter.exe failed' }
+    } else {
+        Write-Warning "No signing key ($SigningKey): MessageRouter.exe is not signed and cannot be offered as a client update."
+    }
     Copy-Item (Join-Path $PSScriptRoot 'executor\send-popup.ps1') $Out
     Copy-Item (Join-Path $PSScriptRoot 'install-server.ps1') $Out
     Copy-Item (Join-Path $PSScriptRoot 'install-client.ps1') $Out

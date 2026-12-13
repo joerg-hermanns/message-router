@@ -31,6 +31,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 |---|---|
 | `MessageRouterServer.exe` | the server – Windows service with a web admin (HTTPS) and a command line |
 | `MessageRouter.exe` | the client – one portable EXE, no installation, no administrator rights, runs in the tray |
+| `MessageRouter.exe.sig` | release signature of the client – clients only install a signed update ([Client update](#client-update)) |
 | `install-server.ps1` | installs / updates / removes the server as Windows service |
 | `install-client.cmd` / `.ps1` / `.json` | installs / updates the client for the logged-on user (no administrator rights) |
 | `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
@@ -146,7 +147,7 @@ there as administrator.
   "offlineQueueHours": 24,     // messages for users who are offline are delivered when they log on within this time
   "confirmTimeoutHours": 8,    // display time 0: not confirmed within this time = "timeout" in the delivery state (0 = never)
   "inactiveClientDays": 90,    // clients without contact for this many days are deleted (0 = never; also on the web admin page Settings)
-  "clientUpdateFolder": "",    // client update: MessageRouter.exe in this folder ("" = data folder\update)
+  "clientUpdateFolder": "",    // client update: MessageRouter.exe + .sig in this folder ("" = data folder\update)
   "clientUpdateSpreadMinutes": 10, // clients download a new version at a random time within these minutes
   "historyDays": 365,
   "maxTextLength": 8000,
@@ -579,32 +580,58 @@ Clients with an older version fetch it from the server and update themselves –
 once a client runs version 1.3 or newer.
 
 ```powershell
-.\MessageRouterServer.exe client-update set .\MessageRouter.exe   # checks the file and puts it into the update folder
+.\MessageRouterServer.exe client-update set .\MessageRouter.exe   # checks file + signature, puts both into the update folder
 .\MessageRouterServer.exe client-update show
 .\MessageRouterServer.exe client-update clear                      # no update offered
 ```
 
 `install-server.ps1` does `client-update set` with the `MessageRouter.exe` of its package (skip with `-NoClientUpdate`),
-so updating the server also updates the clients. Copying the file into the folder works as well.
+so updating the server also updates the clients. Copying `MessageRouter.exe` and `MessageRouter.exe.sig` into the
+folder works as well.
 
 How it works:
 
-1. With every answer to a client the server announces version, SHA-256 and size of the file – inside the encrypted
-   channel, authenticated with the server key the client trusts. Only a file that is a Message Router client with a version is
-   offered (`OriginalFilename` `MessageRouter.dll`); anything else is reported in `server.log` and on the web admin page.
-2. A client with a **lower** version (never a downgrade) waits a random time within `clientUpdateSpreadMinutes`
+1. With every answer to a client the server announces version, SHA-256, size and **release signature** of the file –
+   inside the encrypted channel, authenticated with the server key the client trusts. Only a file that is a Message
+   Router client with a version (`OriginalFilename` `MessageRouter.dll`) and a valid signature is offered; anything
+   else is reported in `server.log` and on the web admin page.
+2. The client checks the signature of the announced SHA-256 against the release key built into it and refuses the
+   update (logged in `client.log`) if it does not match – before downloading anything.
+3. A client with a **lower** version (never a downgrade) waits a random time within `clientUpdateSpreadMinutes`
    (default 10), then downloads the file in chunks over the normal UDP port (about 5 s for 47 MB in a LAN).
-3. It checks size, SHA-256, program name and version, puts the file next to its EXE (`MessageRouter.exe.new`),
+4. It checks size, SHA-256, program name and version, puts the file next to its EXE (`MessageRouter.exe.new`),
    and waits until **no message is open** on the screen.
-4. It renames itself to `MessageRouter.exe.old`, moves the new file in place, starts it and ends; the new version
+5. It renames itself to `MessageRouter.exe.old`, moves the new file in place, starts it and ends; the new version
    deletes the old file. Each step is written to `client.log`, the download to `server.log`.
 
 Not updated: clients with `"autoUpdate": false`, clients started from a network folder (update the EXE there) and
 clients whose program folder is not writable – they log why. The web admin shows the offered version and how many
 online clients still run an older one under *Settings → Client update*.
 
-**Trust:** whoever can write to the update folder (administrators of the server) can run a program on all clients –
-the same trust as the server key. Clients only accept an update through the encrypted channel of their server.
+### Release signature
+
+`MessageRouter.exe.sig` is an ECDSA P-256 signature over the SHA-256 of `MessageRouter.exe`, made at build time with
+the **release signing key**. The private key stays with whoever builds the releases – it is not in the repository,
+not in the package and not on the server. The public key is compiled into every client
+(`TrustedKeys` in `src\MessageRouter.Shared\UpdateSignature.cs`). So neither someone who can write to the update
+folder nor someone who has taken over the server can install a program on the clients: without the private key
+there is no valid signature.
+
+```powershell
+dotnet run tools\sign-release.cs -- keygen                          # once: new key, prints the public key for TrustedKeys
+dotnet run tools\sign-release.cs -- sign dist\MessageRouter.exe     # build.ps1 does this when it finds the key
+dotnet run tools\sign-release.cs -- verify dist\MessageRouter.exe
+```
+
+The key file is `%USERPROFILE%\.message-router\release-signing-key.pem` (or `$env:MR_SIGNING_KEY`, or
+`build.ps1 -SigningKey <file>`). **Keep a backup in a safe place.** If it is lost, the clients cannot take a signed
+update any more and must be updated once by hand with a client that trusts a new key. To change the key, add the
+new public key to `TrustedKeys`, release, and sign with the new key from the next release on.
+
+Own builds: the official public key is in the source, so a client you build yourself only accepts releases signed by
+the publisher. Create your own key with `keygen` and put its public key into `TrustedKeys` (instead of or next to it).
+
+Clients 1.3.0 do not check the signature yet; from 1.3.1 on it is required.
 
 ## Server commands
 
@@ -639,7 +666,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **Replay protection** | Each message carries a random id and a timestamp: ±10 minutes and every id only once. Repeated requests get the cached answer, nothing is executed twice. |
 | **No amplification** | The only unencrypted request (asking for the server key) must be padded to 128 bytes – larger than the answer. |
 | **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
-| **Client update** | Only via the encrypted channel of the trusted server; size, SHA-256, program name and a higher version are checked before the client replaces itself. Writing to the update folder = running code on the clients: it lies in the protected data folder. |
+| **Client update** | Only via the encrypted channel of the trusted server, and only with a valid release signature (ECDSA P-256, public key built into the client, private key never on the server). Size, SHA-256, program name and a higher version are checked before the client replaces itself. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
 | **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |
 

@@ -591,11 +591,12 @@ pages.settings = async () => {
     h('h2', {}, 'Client update'),
     h('div', { class: 'panel' },
       upd.version
-        ? h('div', {}, h('b', {}, 'Version ' + upd.version), ` offered · ${(upd.size / 1048576).toFixed(1)} MB · SHA-256 `, h('span', { class: 'mono small' }, upd.hash.slice(0, 16) + '…'))
+        ? h('div', {}, h('b', {}, 'Version ' + upd.version), ` offered · ${(upd.size / 1048576).toFixed(1)} MB · SHA-256 `, h('span', { class: 'mono small' }, upd.hash.slice(0, 16) + '…'),
+            ' · signed with release key ', h('span', { class: 'mono small' }, upd.keyId))
         : h('div', { class: 'muted' }, 'No update offered.'),
       upd.problem ? h('div', { class: 'notice bad' }, upd.problem) : null,
-      h('div', { class: 'small muted' }, 'Put the new MessageRouter.exe into ', h('span', { class: 'mono' }, upd.folder),
-        ' (install-server.ps1 does that). Clients with an older version download it within ', String(upd.spreadMinutes),
+      h('div', { class: 'small muted' }, 'Put the new MessageRouter.exe and its signature MessageRouter.exe.sig into ', h('span', { class: 'mono' }, upd.folder),
+        ' (install-server.ps1 does that). Clients only install an update signed with the release key built into them. Clients with an older version download it within ', String(upd.spreadMinutes),
         ' minutes, replace themselves and restart – as soon as no message is open on their screen. ',
         'Clients started from a network folder, or with "autoUpdate": false, are not updated.'),
       upd.versions.length ? table(['Clients online', 'Version', ''], upd.versions.map(v => h('tr', {},

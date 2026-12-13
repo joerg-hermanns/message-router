@@ -610,6 +610,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                 version = offer?.Version,
                 size = offer?.Data.Length ?? 0,
                 hash = offer?.Hash,
+                keyId = offer?.KeyId,
                 problem = u.Problem,
                 spreadMinutes = _cfg.ClientUpdateSpreadMinutes,
                 // online clients by version: which are current, which will update

@@ -235,6 +235,7 @@ public sealed class RouterServer : IDisposable
             UpdateVersion = upd?.Version,
             UpdateHash = upd?.Hash,
             UpdateSize = upd?.Data.Length ?? 0,
+            UpdateSignature = upd?.Signature,
             UpdateSpreadSeconds = upd is null ? 0 : _cfg.ClientUpdateSpreadMinutes * 60,
             SendRights = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved
                 ? _rights.For(reg.Identity, KnownUpnsCached()).Hash is { Length: > 0 } h ? h : null

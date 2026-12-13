@@ -215,7 +215,9 @@ internal static class Cli
                     switch (args.ElementAtOrDefault(1))
                     {
                         case "set" when args.Count >= 3:
-                            var v = store.Set(args[2]);
+                            string v;
+                            try { v = store.Set(args[2]); }
+                            catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 1; }
                             Console.WriteLine($"Client update: version {v} in {store.FilePath}. Older clients update themselves within {cfg.ClientUpdateSpreadMinutes} minutes.");
                             return 0;
                         case "clear":
@@ -225,7 +227,7 @@ internal static class Cli
                         default:
                             var o = store.Current;
                             Console.WriteLine(o is null ? $"no client update offered ({store.Problem ?? $"put MessageRouter.exe into {store.Dir}"})"
-                                                        : $"version {o.Version}: {store.FilePath}  ({o.Data.Length} bytes, SHA-256 {o.Hash})");
+                                                        : $"version {o.Version}: {store.FilePath}  ({o.Data.Length} bytes, SHA-256 {o.Hash}, signed with release key {o.KeyId})");
                             return 0;
                     }
                 }
