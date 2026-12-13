@@ -71,7 +71,9 @@ internal sealed class AboutForm : Form
             }
             try { Clipboard.SetText(sb.ToString()); copy.Text = "Copied"; } catch (Exception) { /* clipboard busy */ }
         };
-        var ok = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(80, 0), DialogResult = DialogResult.OK, Margin = Padding.Empty };
+        // the window is shown modeless (Show), so DialogResult would not close it – close explicitly
+        var ok = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(80, 0), Margin = Padding.Empty };
+        ok.Click += (_, _) => Close();
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 16, 0, 0) };
         buttons.Controls.Add(ok);
         buttons.Controls.Add(copy);

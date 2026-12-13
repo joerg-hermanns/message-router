@@ -53,7 +53,9 @@ internal sealed class SendForm : Form
         options.Controls.Add(_timeout);
         options.Controls.Add(new Label { Text = "0 = until confirmed", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(6, 7, 0, 0) });
 
-        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        // shown modeless (Show), so DialogResult would not close it – close explicitly
+        var cancel = new Button { Text = "Cancel", AutoSize = true };
+        cancel.Click += (_, _) => Close();
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(_send);
