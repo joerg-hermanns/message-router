@@ -60,6 +60,13 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     private readonly ConcurrentDictionary<string, DateTime> _refusedLogged = new();
     /// <summary>web.admins entry -&gt; resolved SID (null = unknown name); cleared whenever the admin list changes.</summary>
     private readonly ConcurrentDictionary<string, SecurityIdentifier?> _sidCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// web.admins entries whose lookup failed, with the time (Environment.TickCount64). Tried again after
+    /// <see cref="SidRetryMs"/>: a domain controller that was briefly unreachable must not lock the admins out
+    /// until the next restart.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, long> _sidFailed = new(StringComparer.OrdinalIgnoreCase);
+    private const long SidRetryMs = 5 * 60_000;
     /// <summary>Anti-CSRF header that app.js sends with every request (value "1").</summary>
     private const string CsrfHeader = "X-MessageRouter";
     /// <summary>Extra entropy for DPAPI when the self-signed certificate (PFX) is stored in the data folder.</summary>
@@ -226,13 +233,23 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         var wp = new WindowsPrincipal(wi);
         foreach (var a in admins)
         {
-            // name -> SID lookups can hit the domain controller; cache them (a failed lookup is cached as null)
-            var sid = _sidCache.GetOrAdd(a.Trim(), name =>
+            // name -> SID lookups can hit the domain controller: successful ones are cached, failed ones are
+            // tried again after 5 minutes (and logged only the first time)
+            var name = a.Trim();
+            if (!_sidCache.TryGetValue(name, out var sid))
             {
-                var r = ResolveAdminEntry(name);
-                if (r is null) _log.Warn($"Web admin: web.admins entry '{name}' is not a known account or group");
-                return r;
-            });
+                var now = Environment.TickCount64;
+                if (_sidFailed.TryGetValue(name, out var failedAt) && now - failedAt < SidRetryMs) continue;
+                sid = ResolveAdminEntry(name);
+                if (sid is null)
+                {
+                    if (_sidFailed.TryAdd(name, now)) _log.Warn($"Web admin: web.admins entry '{name}' is not a known account or group (tried again every 5 minutes)");
+                    else _sidFailed[name] = now;
+                    continue;
+                }
+                _sidCache[name] = sid;
+                _sidFailed.TryRemove(name, out _);
+            }
             if (sid is null) continue;
             // the account itself, or a group SID in the token (IsInRole covers nested groups)
             if (sid == wi.User || wp.IsInRole(sid)) return true;
@@ -966,6 +983,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     {
         _admins = admins;
         _sidCache.Clear();
+        _sidFailed.Clear();
         _log.Info($"Web admin: admins are now {DescribeAdmins()}");
     }
 

@@ -506,6 +506,7 @@ public sealed class ClientCore : IDisposable
         try { return await link.RequestAsync<SendResultMsg>(m, attempts: 4, ct: _cts.Token); }
         catch (TimeoutException) { return new SendResultMsg { Ok = false, Error = "no answer from the server" }; }
         catch (ServerErrorException ex) { return new SendResultMsg { Ok = false, Error = ex.Message }; }
+        catch (PacketTooLargeException ex) { return new SendResultMsg { Ok = false, Error = ex.Message }; }
     }
 
     /// <summary>

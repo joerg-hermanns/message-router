@@ -23,6 +23,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using MessageRouter.Shared;
 
 namespace MessageRouter.Server;
@@ -52,15 +53,20 @@ public sealed class RouterServer : IDisposable
     /// <summary>
     /// Cache of the symmetric packet key per peer key id (hex). Deriving it needs an ECDH operation, which is too
     /// expensive to repeat for every packet. Concurrent because SendFromWeb/Tick and the receive loop all use it.
+    /// Only keys of stored registrations are cached, so its size is bounded by the registrations table; the keys
+    /// in unauthenticated register packets are derived each time and never cached.
     /// </summary>
     private readonly ConcurrentDictionary<string, byte[]> _packetKeys = new();
     /// <summary>
     /// Answers already sent, keyed by "keyHex/requestId". When a request is repeated (the answer was lost and the
     /// peer retries with the same Id), the replay guard rejects it and the cached answer is sent again instead of
     /// processing the request twice. Entries live for twice the allowed clock skew, i.e. as long as the replay
-    /// guard could recognise the request.
+    /// guard could recognise the request. Chunk answers (update, sound) are not cached - see
+    /// <see cref="IsChunkRequest"/>. Expired entries are swept once a minute.
     /// </summary>
     private readonly Dictionary<string, (byte[] Packet, long Expires)> _answers = new();
+    /// <summary>When <see cref="_answers"/> was last swept (Unix ms).</summary>
+    private long _answersSwept;
     private readonly object _gate = new();
     /// <summary>Lock of the server state - the web admin takes it for changes that run outside the packet loop.</summary>
     internal object Gate => _gate;
@@ -190,8 +196,12 @@ public sealed class RouterServer : IDisposable
             {
                 // The packet carries the peer's public key, so the packet key can be derived even for a key the
                 // server has never seen. Only RegisterMsg is accepted this way; everything else needs a registration.
+                // Not cached: the packet is not authenticated yet, and caching keys of random packets would let
+                // anybody grow the cache. Registering is rare, so one ECDH per register packet is fine.
                 var keyHex = Convert.ToHexString(p.KeyId!);
-                var pk = _packetKeys.GetOrAdd(keyHex, _ => PacketKeys.Derive(_key, p.PublicKey!, p.PublicKey!, _key.PublicKey));
+                byte[] pk;
+                try { pk = PacketKeys.Derive(_key, p.PublicKey!, p.PublicKey!, _key.PublicKey); }
+                catch (CryptographicException) { _log.Debug($"{from}: invalid public key in register packet"); return; }
                 var plain = PacketCodec.Open(p, pk);
                 if (plain is null) { _log.Debug($"{from}: packet cannot be decrypted"); return; }
                 var msg = ProtoMsg.FromBytes(plain);
@@ -214,7 +224,8 @@ public sealed class RouterServer : IDisposable
                 var plain = PacketCodec.Open(p, pk);
                 if (plain is null) { _log.Debug($"{from}: packet cannot be decrypted"); return; }
                 var msg = ProtoMsg.FromBytes(plain);
-                if (msg is null || !CheckReplay(keyHex, msg, from)) return;
+                if (msg is null) return;
+                if (IsChunkRequest(msg) ? !CheckChunkRequest(reg, keyHex, msg, from) : !CheckReplay(keyHex, msg, from)) return;
                 var ctx = new Ctx(reg, keyHex, pk, p.KeyId!, from, msg);
                 Dispatch(ctx);
                 return;
@@ -249,6 +260,25 @@ public sealed class RouterServer : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Update and sound chunk requests: read-only and idempotent, and a download sends tens of thousands of them.
+    /// Keeping each one in the replay guard and its answer in <see cref="_answers"/> would cost gigabytes while many
+    /// clients download an update, so they bypass both and a repeated request is simply answered again.
+    /// </summary>
+    private static bool IsChunkRequest(ProtoMsg msg) => msg is UpdateGetMsg or SoundGetMsg;
+
+    /// <summary>
+    /// Admission check for chunk requests (instead of <see cref="CheckReplay"/>): the timestamp must be within the
+    /// clock window, and the packet must come from the IP address this key used last. The address check keeps a
+    /// recorded chunk request from being replayed with a forged source address to flood someone else with chunks.
+    /// </summary>
+    private bool CheckChunkRequest(Registration reg, string keyHex, ProtoMsg msg, IPEndPoint from)
+    {
+        if (Math.Abs(Protocol.Now - msg.Ts) > Protocol.MaxClockSkewSeconds * 1000L) return false;
+        var last = _touched.TryGetValue(keyHex, out var t) ? t.Address : reg.LastAddress;
+        return last != null && IPEndPoint.TryParse(last, out var ep) && ep.Address.Equals(from.Address);
+    }
+
     /// <summary>Answers the request in <paramref name="c"/> (to the address it came from).</summary>
     private void Answer(Ctx c, ProtoMsg answer) => Answer(c.KeyHex, c.PacketKey, c.KeyId, c.Msg, c.From, answer);
 
@@ -267,11 +297,12 @@ public sealed class RouterServer : IDisposable
         answer.Re = request.Id;
         var packet = PacketCodec.Seal(Direction.ToClient, keyId, pk, answer.ToBytes());
         var now = Protocol.Now;
-        // Cheap bound on memory: only sweep expired entries once the cache gets big (a client update download
-        // alone produces tens of thousands of answers).
-        if (_answers.Count > 20000)
+        if (now - _answersSwept > 60_000)
+        {
             foreach (var k in _answers.Where(kv => kv.Value.Expires < now).Select(kv => kv.Key).ToList()) _answers.Remove(k);
-        _answers[keyHex + "/" + request.Id] = (packet, now + 2L * Protocol.MaxClockSkewSeconds * 1000);
+            _answersSwept = now;
+        }
+        if (!IsChunkRequest(request)) _answers[keyHex + "/" + request.Id] = (packet, now + 2L * Protocol.MaxClockSkewSeconds * 1000);
         SendRaw(packet, to);
     }
 
@@ -724,6 +755,8 @@ public sealed class RouterServer : IDisposable
         var title = Clean(m.Title, Protocol.MaxTitleLength);
         if (text.Trim().Length == 0) return new SendResultMsg { Ok = false, Error = "The text is empty." };
         if (text.Length > _cfg.MaxTextLength) return new SendResultMsg { Ok = false, Error = $"The text is longer than {_cfg.MaxTextLength} characters." };
+        if (!FitsInPacket(senderName, Clean(m.FromLabel, 100), title, text))
+            return new SendResultMsg { Ok = false, Error = "The message is too large for one packet - please shorten the text (characters outside plain ASCII count six times)." };
         if (m.TimeoutSeconds is < 0 or > 7 * 86400) return new SendResultMsg { Ok = false, Error = "Display time must be between 0 and 604800 seconds." };
         var format = m.Format == "plain" ? "plain" : "markup";
         if (m.To.Count == 0) return new SendResultMsg { Ok = false, Error = "No recipient given." };
@@ -752,6 +785,21 @@ public sealed class RouterServer : IDisposable
                   $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
         _wake.Release();
         return new SendResultMsg { Ok = true, MsgId = row.Id, Recipients = res.Users.ToList(), UnknownUsers = unknown, OnlineClients = online.Count };
+    }
+
+    /// <summary>
+    /// True when the DeliverMsg for this message fits into one packet. The JSON envelope writes every non-ASCII
+    /// character as a 6-byte escape, so a long text with umlauts can exceed <see cref="PacketCodec.MaxPacketSize"/>
+    /// well below maxTextLength. Checked with the longest possible recipient UPN.
+    /// </summary>
+    private static bool FitsInPacket(string sender, string? fromLabel, string title, string text)
+    {
+        var probe = new DeliverMsg
+        {
+            MsgId = new string('0', 16), From = string.IsNullOrEmpty(fromLabel) ? sender : fromLabel, Title = title, Text = text,
+            Format = "markup", Severity = Severity.Critical, TimeoutSeconds = 604800, SentAt = Protocol.Now, Recipient = new string('x', 300),
+        };
+        return probe.ToBytes().Length + PacketCodec.SealedOverhead <= PacketCodec.MaxPacketSize;
     }
 
     /// <summary>
@@ -955,7 +1003,14 @@ public sealed class RouterServer : IDisposable
         var reg = _db.GetRegistration(s.KeyId);
         if (reg is null) return;
         var pk = _packetKeys.GetOrAdd(s.KeyId, _ => PacketKeys.Derive(_key, reg.PublicKey, reg.PublicKey, _key.PublicKey));
-        var packet = PacketCodec.Seal(Direction.ToClient, Convert.FromHexString(s.KeyId), pk, msg.ToBytes());
+        byte[] packet;
+        try { packet = PacketCodec.Seal(Direction.ToClient, Convert.FromHexString(s.KeyId), pk, msg.ToBytes()); }
+        catch (PacketTooLargeException)
+        {
+            // only messages stored before Submit checked the size can get here; skip them, deliver the others
+            _log.Warn($"{msg.GetType().Name} to {s.Upn} on {s.Machine} is too large for one packet - not sent");
+            return;
+        }
         var targets = new List<IPEndPoint>();
         // observed = source endpoint of the client's packets; only its address is used - the port is always the
         // listening port the client reported (the source port may have been changed by NAT)

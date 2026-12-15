@@ -360,8 +360,8 @@ Start-Process "C:\Program Files\MessageRouter\MessageRouter.exe" -Wait -Argument
 ```
 
 `--fingerprint` is optional (without it the client trusts the server key on first contact and remembers it);
-`--fingerprint none` removes it. With `--scope user` the remembered server key is forgotten only when server or port
-really change. Values not given are kept. `--autostart` registers the path of the EXE that is called
+`--fingerprint none` removes it. The remembered server key is forgotten only when server or port really change –
+with `--scope user` at once, with `--scope machine` by every user's client on its next start. Values not given are kept. `--autostart` registers the path of the EXE that is called
 – call it from where the client stays. A running client uses new settings after its next start. Software
 distribution usually runs as SYSTEM: use `--scope machine` (default) and `--all-users` there – `--scope user` and
 `--autostart on` without `--all-users` act on the account that runs the call.
@@ -533,7 +533,8 @@ not reachable · 3 sender not approved · 4 not delivered in time (`--wait`).
 [red]red[/red]   colours: red, green, blue, orange, gray, purple        \*  = a literal *
 ```
 
-Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTextLength`).
+Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTextLength`); a message must also fit
+into one UDP packet, which a text of more than about 9,900 umlauts or other non-ASCII characters does not.
 
 ## MailRouter Executor
 

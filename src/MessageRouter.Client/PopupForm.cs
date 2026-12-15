@@ -58,7 +58,7 @@ internal sealed class PopupForm : Form
         Font = new Font("Segoe UI", 9f);
         BackColor = Color.White;
         // window/taskbar icon in the severity color, so several popups in the taskbar can be told apart
-        Icon = Icon.FromHandle(Art.SeverityIcon(e.Severity, 32).GetHicon());
+        using (var bmp = Art.SeverityIcon(e.Severity, 32)) Icon = Art.ToIcon(bmp);
         int width = 460;
 
         // header: icon, sender, time, severity

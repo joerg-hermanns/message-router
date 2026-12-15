@@ -127,7 +127,16 @@ internal static class Art
             g.FillEllipse(db, 18, 18, 13, 13);
             g.DrawEllipse(ring, 18, 18, 13, 13);
         }
-        // Icon.FromHandle does not own the HICON: clone it into an icon that owns its data, then free the handle
+        return ToIcon(bmp);
+    }
+
+    /// <summary>Bitmap -&gt; icon that owns its data, without leaking the GDI icon handle.</summary>
+    /// <remarks>
+    /// Icon.FromHandle does not own the HICON: clone it into an icon that owns its data, then free the handle.
+    /// (Plain Icon.FromHandle(bmp.GetHicon()) leaks one GDI handle per call.)
+    /// </remarks>
+    public static Icon ToIcon(Bitmap bmp)
+    {
         var h = bmp.GetHicon();
         try { return (Icon)Icon.FromHandle(h).Clone(); }
         finally { DestroyIcon(h); }

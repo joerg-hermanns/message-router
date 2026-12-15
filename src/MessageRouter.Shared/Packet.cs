@@ -58,6 +58,8 @@ public static class PacketCodec
     /// chunks at the protocol level, so this is only a safety net.
     /// </summary>
     public const int MaxPacketSize = 60_000;
+    /// <summary>Bytes a Sealed packet adds to the message: header (magic, kind, direction, key id), nonce and tag.</summary>
+    public const int SealedOverhead = 6 + KeyIdSize + NonceSize + TagSize;
 
     /// <summary>HELLO is padded to 128 bytes so that the (larger) answer cannot be abused for UDP amplification.</summary>
     /// <remarks>The HelloReply is 6 + 91 = 97 bytes, so a spoofed HELLO never makes the server send more than it received.</remarks>
@@ -140,7 +142,7 @@ public static class PacketCodec
         using var gcm = new AesGcm(key, TagSize);
         gcm.Encrypt(nonce, plaintext, packet.AsSpan(header.Length, plaintext.Length),
                     packet.AsSpan(header.Length + plaintext.Length), header);
-        if (packet.Length > MaxPacketSize) throw new InvalidOperationException("packet too large");
+        if (packet.Length > MaxPacketSize) throw new PacketTooLargeException();
         return packet;
     }
 
@@ -234,3 +236,11 @@ public static class PacketCodec
 public readonly record struct ParsedPacket(
     PacketKind Kind, Direction Direction, byte[]? KeyId, byte[]? PublicKey,
     int HeaderLength, int End, byte[] Raw, int Length);
+
+/// <summary>
+/// Thrown by <see cref="PacketCodec.Seal"/> when the sealed message would exceed
+/// <see cref="PacketCodec.MaxPacketSize"/> - usually a very long message text (non-ASCII characters take 6 bytes
+/// each in the JSON envelope).
+/// </summary>
+public sealed class PacketTooLargeException()
+    : InvalidOperationException("The message is too large for one packet - please shorten the text.");

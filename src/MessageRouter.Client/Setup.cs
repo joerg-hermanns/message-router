@@ -163,6 +163,17 @@ internal static class Setup
         var file = scope == "machine"
             ? Path.Combine(AppContext.BaseDirectory, "MessageRouter.json")
             : Path.Combine(dataDir, "client.json");
+        // machine scope: the pins of all users belong to the old server, but their data folders are out of reach
+        // here - a new reset value makes every user's client forget its pin on the next start
+        bool machineServerChange = false;
+        if (scope == "machine" && (values.ContainsKey("server") || values.ContainsKey("port")))
+        {
+            var old = JsonConfig.Load(file) ?? new JsonObject();
+            var changed = (JsonObject)old.DeepClone();
+            foreach (var (k, v) in values) changed[k] = v?.DeepClone();
+            machineServerChange = FileEndpoint(old) != FileEndpoint(changed);
+        }
+        if (machineServerChange) values["serverKeyReset"] = Protocol.NewId()[..12];
         try { JsonConfig.Update(file, values); }
         catch (UnauthorizedAccessException)
         {
@@ -178,6 +189,7 @@ internal static class Setup
             var pin = Path.Combine(dataDir, "server.pin");
             if (File.Exists(pin)) { File.Delete(pin); Out("  remembered server key deleted (will be accepted again on the next start)"); }
         }
+        if (machineServerChange) Out("  remembered server key of every user will be forgotten on their next client start");
         if (scope == "machine")
         {
             // a per-user file of the current user overrides the machine setting – say so
@@ -188,6 +200,15 @@ internal static class Setup
         }
         if (IsRunning()) Out("The client is already running – the setting takes effect on the next start (menu \"Exit\", then start again).");
         return Ok;
+    }
+
+    /// <summary>Server endpoint (host lower case, port) that the settings of one config file name.</summary>
+    private static (string Host, int Port) FileEndpoint(JsonObject o)
+    {
+        var server = o.Str("server", Protocol.DefaultServerName)!;
+        var port = o.Int("port", Protocol.DefaultPort);
+        try { var (h, p) = Net.SplitHostPort(server, port); return (h.ToLowerInvariant(), p); }
+        catch (FormatException) { return (server.Trim().ToLowerInvariant(), port); }
     }
 
     /// <summary>--autostart on|off: writes or removes the Run entry for this EXE, per user (HKCU) or with --all-users per machine (HKLM).</summary>

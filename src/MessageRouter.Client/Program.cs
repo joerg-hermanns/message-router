@@ -29,6 +29,9 @@ internal static class Program
             return 2;
         }
 
+        // the administrator moved this computer to another server (--configure --scope machine): forget the old pin
+        cfg.ApplyServerKeyReset();
+
         // after a legitimate server key change (e.g. server reinstalled): forget the pinned key (trust on first use again)
         if (args.Contains("--reset-server-key"))
         {

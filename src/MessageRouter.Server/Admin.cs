@@ -5,6 +5,7 @@
 // runs: the service reads the registration status from the database for every packet and re-reads
 // groups.json / client-send.json when they change.
 
+using System.Net;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -147,7 +148,9 @@ internal static class Admin
               list.Select(s => new[]
               {
                   s.Upn, s.Machine, s.Online ? "yes" : "no", Time(s.StartedAt), Ago(s.LastSeen), s.Port.ToString(),
-                  string.Join(", ", s.Addresses.Prepend(s.Observed?.Split(':')[0] ?? "").Where(a => a.Length > 0).Distinct()),
+                  // observed is "ip:port" or "[ipv6]:port": parse it, do not split at ':'
+                  string.Join(", ", s.Addresses.Prepend(IPEndPoint.TryParse(s.Observed ?? "", out var ep) ? ep.Address.ToString() : "")
+                                               .Where(a => a.Length > 0).Distinct()),
               }));
         if (!all) Console.WriteLine($"\n{list.Count} Client(s) online, {list.Select(s => s.Upn).Distinct().Count()} user(s)");
     }

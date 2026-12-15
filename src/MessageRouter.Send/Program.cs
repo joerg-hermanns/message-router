@@ -114,7 +114,8 @@ internal static class Sender
             return ExitError;
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or System.Net.Sockets.SocketException or ServerErrorException
-                                       or CryptographicException or UnauthorizedAccessException or InvalidDataException)
+                                       or CryptographicException or UnauthorizedAccessException or InvalidDataException
+                                       or PacketTooLargeException)
         {
             Console.Error.WriteLine($"Error: {ex.Message}");
             return ExitError;
@@ -351,11 +352,26 @@ internal static class Sender
         /// <summary>First argument (the command word), or null for an empty command line.</summary>
         public string? Command => _a.FirstOrDefault();
         public Args(string[] a) { _a = [.. a]; }
+        /// <summary>Options without a value; every other "--option" takes the next argument as its value.</summary>
+        private static readonly HashSet<string> Flags = ["--quiet", "--plain", "--wait-confirm", "--help", "--version"];
         /// <summary>
-        /// i-th argument that does not start with "--" (index 0 = the command). Note: option values also count
-        /// as positional here, so a positional argument should come before any "--option value".
+        /// i-th positional argument (index 0 = the command): an argument that is neither an option nor the value
+        /// of one, so "status --server host ID" and "status ID --server host" both give ID as Positional(1).
         /// </summary>
-        public string? Positional(int i) => _a.Where((x, j) => j == 0 || !x.StartsWith("--")).ElementAtOrDefault(i);
+        public string? Positional(int i)
+        {
+            var r = new List<string>();
+            for (int j = 0; j < _a.Count; j++)
+            {
+                if (j > 0 && _a[j].StartsWith("--"))
+                {
+                    if (!Flags.Contains(_a[j])) j++;   // skip the option's value
+                    continue;
+                }
+                r.Add(_a[j]);
+            }
+            return r.ElementAtOrDefault(i);
+        }
         /// <summary>Value of the last occurrence of an option (later ones win), or null.</summary>
         public string? Value(string name) => Values(name).LastOrDefault();
         /// <summary>Values of all occurrences of a repeatable option, in order.</summary>

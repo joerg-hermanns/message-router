@@ -173,7 +173,10 @@ The client and mrsend check the server key in `ServerLink.ConnectAsync`:
 
 A mismatch throws `ServerKeyMismatchException`. The client shows a security warning balloon, logs the error and
 retries only every 300 s; mrsend exits with code 2. The pin is removed by `MessageRouter.exe --reset-server-key`, by
-`--configure --scope user` when the server endpoint really changes, and by `mrsend configure --server`. DNS discovery
+`--configure --scope user` when the server endpoint really changes, and by `mrsend configure --server`.
+`--configure --scope machine` cannot reach the data folders of the other users: when it changes server or port it
+writes a new random `serverKeyReset` value into `MessageRouter.json`; each client that sees a value it has not seen
+before (remembered in `server.pin.reset`) deletes its `server.pin` once at start. DNS discovery
 never changes the pin (see [6](#6-dns-discovery-of-the-server)).
 
 ### 2.4 Registration and approval
@@ -383,8 +386,13 @@ An object that does not parse, or has an unknown `t`, is dropped (`ProtoMsg.From
 - `|now - ts|` must be at most **600 s** (`Protocol.MaxClockSkewSeconds`); otherwise the packet is dropped
   (`ReplayResult.ClockSkew`; the server logs `clock differs by more than 600 s - packet dropped` as a warning).
 - `id` must be 1 to 64 characters, and each (key, id) pair is accepted **once**. Seen entries are kept for
-  `2 x 600 s` after arrival; the table is pruned every 30 s or when it holds more than 500,000 entries.
+  `2 x 600 s` after arrival; the table is pruned every 30 s, and every second while it holds more than 500,000
+  entries (never a full scan per packet).
 - The check runs **after** successful decryption, so only authentic packets reach it.
+- **Exception: chunk requests** (`updateGet`, `soundGet`) are not entered in the replay table. They are read-only and
+  idempotent, and one client update download alone sends about 65,000 of them. The server checks only the clock
+  window and that the packet comes from the **IP address this key used last** (its last heartbeat or request), so a
+  recorded chunk request cannot be replayed with a forged source address to flood someone else.
 
 `StatusMsg.serverTime` carries the server clock, but the client does not use it; clocks must be synchronised (domain
 time sync is enough).
@@ -414,8 +422,9 @@ current programs).
 **Duplicates on the server**: every answer the server sends (`RouterServer.Answer`) is cached as the finished packet
 under `<key id>/<request id>` for `2 x 600 s`. When a request arrives again (a retry because the answer was lost),
 `ReplayGuard` reports a replay and the server **re-sends the cached answer** without executing the request again. So
-`send` never creates a message twice and `closed` never counts twice. The cache is pruned of expired entries when it
-holds more than 20,000 entries.
+`send` never creates a message twice and `closed` never counts twice. Expired entries are swept once a minute.
+Chunk answers (`updateChunk`, `soundChunk`) are **not** cached: a repeated chunk request is simply answered again
+(see [3.5](#35-replay-protection-and-clock-skew)), which keeps memory small while many clients download an update.
 
 **Unsolicited packets** from the server (`deliver`, `dismiss`) have no `re`; `ServerLink` raises them as
 `Unsolicited`. A sealed packet with a `re` that matches no pending request is dropped.
@@ -619,6 +628,7 @@ Submission (`RouterServer.Submit`, used by senders, clients and the web admin) c
 |---|---|
 | text empty after trimming | `The text is empty.` |
 | text longer than `maxTextLength` (default 8000, allowed 100 to 30000) | `The text is longer than ... characters.` |
+| the popup message would not fit into one packet (60,000 bytes; characters outside plain ASCII take 6 bytes) | `The message is too large for one packet - please shorten the text ...` |
 | `timeoutSeconds` < 0 or > 604800 (7 days) | `Display time must be between 0 and 604800 seconds.` |
 | no target | `No recipient given.` |
 | an `@group` that does not exist | `Unknown group(s): ...` |
@@ -892,8 +902,8 @@ The SHA-256 thumbprint is logged at start and shown in the UI.
 4. **Windows authentication**: Negotiate (Kerberos / NTLM); unauthenticated requests get the challenge.
 5. **Authorisation** (`Login`, `IsAdmin`): the Windows identity must be one of the `web.admins` entries or a member of
    one (default `BUILTIN\Administrators`). Entries are account or group names or SIDs; localised names of the
-   built-in Administrators group map to `S-1-5-32-544`. Resolved SIDs are cached; refused: HTTP 403 with an
-   explanation.
+   built-in Administrators group map to `S-1-5-32-544`. Resolved SIDs are cached; an entry that cannot be resolved
+   (e.g. domain controller unreachable) is tried again after 5 minutes. Refused: HTTP 403 with an explanation.
 
 ### 8.3 API
 
@@ -1098,6 +1108,7 @@ Primary key `(message_id, instance_id)`.
 |---|---|
 | `client.key` | client private key, DPAPI user |
 | `server.pin` | fingerprint of the trusted server key |
+| `server.pin.reset` | the last `serverKeyReset` value applied (see [2.3](#23-server-pin-trust-on-first-use)) |
 | `client.json` | per-user settings; also written by `--configure --scope user`, by DNS discovery (`server`, `port`) and by the support mail sync (`supportMail`) |
 | `history.json` | received messages (`msgId`, `receivedAt`, `sentAt`, `from`, `title`, `text`, `format`, `severity`, `timeoutSeconds`, `state` = `open`/`confirmed`/`timeout`/`dismissed`, `closedAt`) |
 | `outbox.json` | close reports not yet acknowledged (`msgId`, `reason`, `at`) |
@@ -1219,7 +1230,8 @@ from ... -> N user(s), M Client(s) online`, `clock differs by more than 600 s`, 
   client shows open popups again after a restart).
 - **Delivery gives up per client start** after 40 attempts (about 18 minutes); a restart of the client starts over.
 - **Fragmentation**: large messages are fragmented by IP; networks that drop fragments lose them. Non-ASCII text is
-  escaped to 6 bytes per character in JSON (see 12.3).
+  escaped to 6 bytes per character in JSON, so the server refuses a message whose popup packet would exceed
+  60,000 bytes (about 9,900 umlauts), whatever `maxTextLength` allows.
 - **Senders are powerful**: an approved sender may send to any user or group, including `@all` patterns; keep the
   sender keys (DPAPI of the running account) and their approval under control.
 - **Support mail password** reaches every approved client and can be read by the user from their own process
@@ -1230,36 +1242,14 @@ from ... -> N user(s), M Client(s) online`, `clock differs by more than 600 s`, 
 
 These points were noticed while writing this document; they are listed for the developers, not as user guidance.
 
-1. **Packet size vs. `maxTextLength`**: `maxTextLength` may be set up to 30000 characters, but packets are limited to
-   60,000 bytes and the JSON encoder writes every non-ASCII and HTML-sensitive character as a 6-byte `\uXXXX`
-   escape. About 9,500 such characters already exceed the limit. `PacketCodec.Seal` then throws
-   `InvalidOperationException("packet too large")`: in mrsend this exception type is not caught (unhandled crash
-   instead of exit code 2); a message accepted from the web admin (no packet involved) makes
-   `RouterServer.SendToSession` throw inside `Tick`, which aborts the whole delivery round every second (logged as
-   `Delivery: ...`) and can delay other messages that come after it in the open list. With the default 8000
-   characters a text stays just below the limit.
-2. **Answer cache growth** (`RouterServer._answers`): every answer, including every 768-byte `updateChunk`, is kept
-   for 20 minutes; pruning removes only expired entries and only when there are more than 20,000. While many
-   clients download a large update, the cache holds roughly all chunk packets sent in the last 20 minutes (about
-   1.3 KB each), which can reach gigabytes. The same applies to `ReplayGuard` (500,000-entry threshold): above it,
-   every packet triggers a full scan of the table without being able to remove anything younger than 20 minutes.
-3. **Unauthenticated key-derivation work**: for a `SealedWithKey` packet the server derives and **caches** the packet
-   key (`_packetKeys.GetOrAdd`) before the GCM tag is verified, so random public keys grow the cache without bound
-   and cost one ECDH each; an invalid curve point throws inside `HandlePacket` and is logged at ERROR with the full
-   exception for every packet (log flooding).
-4. **Cached answers can be replayed to a spoofed address**: a captured request re-sent within 20 minutes makes the
-   server send the cached answer to the packet's source address. For `updateGet` / `soundGet` the answer is about
-   8 times larger than the request, so a recorded packet can be used for (limited) reflection.
-5. **`MessageRouterServer online`** builds the address column with `Observed.Split(':')[0]`, which breaks for IPv6
-   endpoints (`[fd00::5]:1234` -> `[fd00`).
-6. **Unused protocol fields**: `StatusMsg.serverTime` is sent but never read; `SoundGetMsg.count` is ignored by the
+1. **Cached answers can be replayed to a spoofed address**: a captured request re-sent within 20 minutes makes the
+   server send the cached answer to the packet's source address. These answers are small (status, ack, send result),
+   so the reflection gain is low; chunk answers are no longer cached (see 3.5).
+2. **Unused protocol fields**: `StatusMsg.serverTime` is sent but never read; `SoundGetMsg.count` is ignored by the
    server; `Protocol.Version` (`"1.0"`) is only the default of `RegisterMsg.version`, which all programs overwrite
    with the program version; `StatusMsg.heartbeatSeconds` defaults to 30 in the class while the server default is 25
    (the server always sets it).
-7. **Alarm sound for senders**: `soundGet` is served to every approved key, not only to clients (harmless, but
+3. **Alarm sound for senders**: `soundGet` is served to every approved key, not only to clients (harmless, but
    unlike `updateGet` / `rightsGet` / `supportMailGet`).
-8. **`decided_at` semantics**: `UpdateRegistrationInfo` (identity change back to `pending`) does not reset
+4. **`decided_at` semantics**: `UpdateRegistrationInfo` (identity change back to `pending`) does not reset
    `decided_at`, so the web admin can show a decision time for a registration that is pending again.
-9. **mrsend argument parser**: `Args.Positional` treats the value of an option as a positional argument, so
-   `mrsend status --server host <id>` reads `host` as the message id; put the id first
-   (`mrsend status <id> --server host`).

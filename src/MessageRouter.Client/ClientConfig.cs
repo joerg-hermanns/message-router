@@ -54,6 +54,12 @@ public sealed class ClientConfig
     /// <see cref="Server"/> is the fallback. Off when --server is given on the command line.
     /// </summary>
     public bool ServerFromDns { get; init; } = true;
+    /// <summary>
+    /// Set by "--configure --scope machine" when it changes the server (a new random value each time). A client
+    /// that sees a value it has not seen before forgets its pinned server key (<see cref="PinFile"/>), because the
+    /// pin of every user still belongs to the old server; see <see cref="ApplyServerKeyReset"/>.
+    /// </summary>
+    public string? ServerKeyReset { get; init; }
 
     /// <summary>Server and port the client actually connects to ("name:port" in server wins over port).</summary>
     public (string Host, int Port) Endpoint
@@ -69,6 +75,28 @@ public sealed class ClientConfig
     public string KeyFile => Path.Combine(DataDir, "client.key");
     /// <summary>Server key fingerprint pinned on first contact (used when <see cref="ServerFingerprint"/> is not configured).</summary>
     public string PinFile => Path.Combine(DataDir, "server.pin");
+    /// <summary>The last <see cref="ServerKeyReset"/> value this user's client has applied.</summary>
+    public string PinResetFile => Path.Combine(DataDir, "server.pin.reset");
+
+    /// <summary>
+    /// Deletes the pinned server key once per new <see cref="ServerKeyReset"/> value (the administrator moved all
+    /// users of this computer to another server). Returns true when the pin was deleted.
+    /// </summary>
+    public bool ApplyServerKeyReset()
+    {
+        if (string.IsNullOrWhiteSpace(ServerKeyReset)) return false;
+        try
+        {
+            if (File.Exists(PinResetFile) && File.ReadAllText(PinResetFile).Trim() == ServerKeyReset.Trim()) return false;
+            Directory.CreateDirectory(DataDir);
+            bool deleted = File.Exists(PinFile);
+            if (deleted) File.Delete(PinFile);
+            File.WriteAllText(PinResetFile, ServerKeyReset.Trim());
+            return deleted;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
     /// <summary>Received messages (see <see cref="LocalStore"/>).</summary>
     public string HistoryFile => Path.Combine(DataDir, "history.json");
     /// <summary>Popup closes not yet reported to the server (see <see cref="LocalStore"/>).</summary>
@@ -129,6 +157,7 @@ public sealed class ClientConfig
             AutoUpdate = o.Bool("autoUpdate", true),
             // an explicit --server is a deliberate choice (tests, special setups): do not let DNS override it
             ServerFromDns = Arg("--server") is null && o.Bool("serverFromDns", true),
+            ServerKeyReset = o.Str("serverKeyReset"),
         };
     }
 }

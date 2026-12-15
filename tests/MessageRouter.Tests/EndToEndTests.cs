@@ -20,7 +20,7 @@ public sealed class EndToEndTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         File.WriteAllText(Path.Combine(_dir.FullName, "groups.json"), """{ "it": ["anna@hego.intra", "bob@hego.intra"] }""");
-        _cfg = new ServerConfig { DataDir = _dir.FullName, Port = 0, Listen = IPAddress.IPv6Any, OfflineAfterSeconds = 60 };
+        _cfg = new ServerConfig { DataDir = _dir.FullName, Port = 0, Listen = IPAddress.IPv6Any, OfflineAfterSeconds = 60, MaxTextLength = 30000 };
         _db = new Db(_cfg.DbFile);
         _serverKey = KeyPair.Create();
         _server = new RouterServer(_cfg, _serverKey, _db, new FileLog(_cfg.LogFile, LogLevel.Debug));
@@ -150,6 +150,50 @@ public sealed class EndToEndTests : IAsyncLifetime
         _db.DeleteRegistration(Convert.ToHexString(key.KeyId));
         await Assert.ThrowsAsync<TimeoutException>(() => client.RequestAsync<StatusMsg>(new HeartbeatMsg { InstanceId = inst }, attempts: 2, firstTimeoutMs: 300));
         Assert.True(unknown);
+    }
+
+    [Fact]
+    public async Task Too_large_messages_are_refused_with_a_clear_error()
+    {
+        using var key = KeyPair.Create();
+        using var sender = new ServerLink(key, Opts());
+        await sender.ConnectAsync();
+        await sender.RequestAsync<StatusMsg>(new RegisterMsg { Kind = Kinds.Sender, Identity = "big@srv", Machine = "SRV" }, includeKey: true);
+        _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+
+        // too large for the sender's own packet: a clear exception before anything is sent
+        await Assert.ThrowsAsync<PacketTooLargeException>(() => sender.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = new string('\u00e4', 12000) }));
+
+        // the request still fits, the popup for the recipient would not: refused by the server, nothing stored
+        int n = 9000;
+        while (new SendMsg { To = ["@it"], Text = new string('\u00e4', n + 1) }.ToBytes().Length + PacketCodec.SealedOverhead <= PacketCodec.MaxPacketSize) n++;
+        var r = await sender.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = new string('\u00e4', n) });
+        Assert.False(r.Ok);
+        Assert.Contains("too large", r.Error);
+
+        // long but fitting texts (ASCII takes one byte per character) still go through
+        Assert.True((await sender.RequestAsync<SendResultMsg>(new SendMsg { To = ["@it"], Text = new string('a', 25000) })).Ok);
+    }
+
+    [Fact]
+    public async Task Repeated_chunk_requests_are_answered_again()
+    {
+        using var key = KeyPair.Create();
+        using var client = new ServerLink(key, Opts());
+        await client.ConnectAsync();
+        var inst = Protocol.NewId();
+        await client.RequestAsync<StatusMsg>(new RegisterMsg { Identity = "anna@hego.intra", InstanceId = inst, Port = client.LocalPort, Machine = "PC" }, includeKey: true);
+        _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+
+        // chunk requests bypass the replay table and the answer cache: the same request (same id) is simply
+        // processed again - here "no update offered" both times, not a silent drop
+        var get = new UpdateGetMsg { Hash = "00", Offset = 0 };
+        await Assert.ThrowsAsync<ServerErrorException>(() => client.RequestAsync<UpdateChunkMsg>(get, attempts: 1));
+        await Assert.ThrowsAsync<ServerErrorException>(() => client.RequestAsync<UpdateChunkMsg>(get, attempts: 1));
+
+        // a chunk request with a timestamp outside the clock window is dropped
+        var old = new UpdateGetMsg { Hash = "00", Offset = 0, Ts = Protocol.Now - (Protocol.MaxClockSkewSeconds + 60) * 1000L };
+        await Assert.ThrowsAsync<TimeoutException>(() => client.RequestAsync<UpdateChunkMsg>(old, attempts: 1, firstTimeoutMs: 300));
     }
 
     [Fact]

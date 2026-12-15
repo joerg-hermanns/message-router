@@ -44,8 +44,9 @@ public sealed class ReplayGuard
         if (string.IsNullOrEmpty(msg.Id) || msg.Id.Length > 64) return ReplayResult.Replay;
         lock (_seen)
         {
-            // prune at most every 30 s (or when the table is full) - a full scan per packet would be too expensive
-            if (t - _lastPrune > 30_000 || _seen.Count > _maxEntries)
+            // prune every 30 s, or every second while the table is full - never a full scan per packet, which
+            // would be far too expensive when the entries cannot be removed yet (all younger than two windows)
+            if (t - _lastPrune > 30_000 || (_seen.Count > _maxEntries && t - _lastPrune > 1_000))
             {
                 foreach (var kv in _seen.Where(kv => kv.Value < t).ToList()) _seen.Remove(kv.Key);
                 _lastPrune = t;
