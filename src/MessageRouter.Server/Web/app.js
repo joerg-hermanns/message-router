@@ -182,12 +182,20 @@ pages.online = async () => {
   const body = h('tbody', {});
   // the address the client talks from (IP:port as the server sees it); the addresses the client reports
   // for itself only on hover over the (i), or with a click on it
+  // an IPv6 address may break once, after the colon nearest its middle – only when the column is too narrow
+  const splitMid = a => {
+    if ((a.match(/:/g) || []).length < 2) return [a];
+    let best = -1;
+    for (let i = a.indexOf(':'); i >= 0; i = a.indexOf(':', i + 1))
+      if (best < 0 || Math.abs(i + 1 - a.length / 2) < Math.abs(best + 1 - a.length / 2)) best = i;
+    return [a.slice(0, best + 1), h('wbr'), a.slice(best + 1)];
+  };
   const openAddr = new Set();   // lists opened with (i) stay open across refreshes
   const addrCell = s => {
     const own = s.addresses || [];
     const shown = s.observed || (own.length ? `${own[0]}:${s.port}` : '–');
     const tip = own.length ? 'Addresses of the computer:\n' + own.join('\n') + `\n\nListening port: ${s.port}` : `Listening port: ${s.port}`;
-    const list = h('div', { class: 'addrlist muted', hidden: !openAddr.has(s.instanceId) }, own.map(a => h('div', {}, a.split(':').flatMap((p, i) => i ? [':', h('wbr'), p] : [p]))));   // IPv6 may break after a colon
+    const list = h('div', { class: 'addrlist muted', hidden: !openAddr.has(s.instanceId) }, own.map(a => h('div', {}, splitMid(a))));
     const info = h('button', { type: 'button', class: 'info', title: tip, 'aria-label': 'all addresses',
       onclick: () => { list.hidden = !list.hidden; if (list.hidden) openAddr.delete(s.instanceId); else openAddr.add(s.instanceId); } }, 'i');
     return h('td', { class: 'mono small' }, h('span', { class: 'nowrap' }, shown, ' ', info), list);
