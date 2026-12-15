@@ -85,6 +85,8 @@ pre.log .ERROR { color: #fca5a5; } pre.log .WARN { color: #fcd34d; } pre.log .DE
 .toast.error { background: var(--bad); }
 .detail { margin-top: 14px; }
 .nowrap { white-space: nowrap; }
+td.addrs { min-width: 10em; }
+.addr { display: inline-block; margin-right: 1.2em; }   /* breaks only at the <wbr> after a colon */
 .dirty { color: var(--warn); font-weight: 600; }
 .scroll { overflow-x: auto; border-radius: 8px; }
 .fp { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; color: var(--muted); max-width: 240px; word-break: break-all; }

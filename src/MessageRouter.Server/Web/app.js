@@ -173,22 +173,42 @@ pages.registrations = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ online
+let onlineTimer;
 pages.online = async () => {
   const all = sessionStorage.getItem('sesAll') === '1';
-  const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
+  const auto = h('input', { type: 'checkbox', checked: sessionStorage.getItem('sesAuto') === '1',
+    onchange: e => sessionStorage.setItem('sesAuto', e.target.checked ? '1' : '') });
+  const count = h('span', { class: 'muted' });
+  const body = h('tbody', {});
+  // user and computer stay on one line; only the address list wraps – between addresses, never inside one
+  // (a long IPv6 address may break after a colon)
+  const addr = a => h('span', { class: 'addr' }, (a.match(/:/g) || []).length < 2 ? a : a.split(':').flatMap((p, i) => i ? [':', h('wbr'), p] : [p]));
+  const load = async () => {
+    const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
+    count.textContent = `${list.length} client(s)`;
+    body.replaceChildren(...(list.length ? list.map(s => h('tr', {},
+      all ? h('td', {}, st(s.online ? 'online' : 'offline')) : null,
+      h('td', { class: 'nowrap' }, s.upn), h('td', { class: 'nowrap' }, s.machine),
+      h('td', { class: 'mono small addrs' }, (s.addresses || []).map(addr),
+        s.observed ? h('div', { class: 'muted' }, 'seen from ', addr(s.observed)) : h('div', { class: 'muted' }, 'port ' + s.port)),
+      h('td', { class: 'nowrap' }, s.version),
+      h('td', {}, h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(0, 10)), ' ', h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(11))),
+      h('td', { class: 'nowrap' }, ago(s.lastSeen))))
+      : [h('tr', {}, h('td', { colspan: all ? 7 : 6, class: 'muted' }, all ? 'no clients' : 'no clients online'))]));
+  };
+  clearInterval(onlineTimer);
+  onlineTimer = setInterval(() => {
+    if (location.hash !== '#online') clearInterval(onlineTimer);
+    else if (auto.checked && !document.hidden) guarded(load);
+  }, 5000);
   render(
     h('h1', {}, 'Clients online'),
     h('div', { class: 'toolbar' },
       h('label', {}, h('input', { type: 'checkbox', checked: all, onchange: e => { sessionStorage.setItem('sesAll', e.target.checked ? '1' : ''); route(); } }), ' show offline clients too'),
-      h('span', { class: 'grow' }), h('span', { class: 'muted' }, `${list.length} client(s)`), h('button', { onclick: route }, 'Refresh')),
-    table(['', 'User (UPN)', 'Computer', 'Addresses', 'Port', 'Version', 'Online since', 'Last report'],
-      list.length ? list.map(s => h('tr', {},
-        h('td', {}, st(s.online ? 'online' : 'offline')),
-        h('td', {}, s.upn), h('td', {}, s.machine),
-        h('td', { class: 'mono small' }, (s.addresses || []).join(', '), s.observed ? h('div', { class: 'muted' }, 'seen from ' + s.observed) : null),
-        h('td', {}, s.port), h('td', {}, s.version),
-        h('td', { class: 'nowrap' }, fmt(s.startedAt)), h('td', { class: 'nowrap' }, ago(s.lastSeen))))
-        : h('tr', {}, h('td', { colspan: 8, class: 'muted' }, 'no clients online'))));
+      h('label', {}, auto, ' refresh automatically (5 s)'),
+      h('span', { class: 'grow' }), count, h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
+    table([all ? '' : null, 'User (UPN)', 'Computer', 'Addresses', 'Version', 'Online since', 'Last report'].filter(x => x !== null), body));
+  await load();
 };
 
 // ------------------------------------------------------------------------------------------------ messages
