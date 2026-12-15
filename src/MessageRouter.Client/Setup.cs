@@ -1,3 +1,7 @@
+// Setup.cs - the non-interactive command line of MessageRouter.exe used by software distribution and
+// installers (README "Setup from the command line (software distribution)"). Program.Main checks
+// IsSetup first; a setup call runs here and ends the process without starting the tray client.
+
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json.Nodes;
@@ -11,14 +15,18 @@ namespace MessageRouter.Client;
 ///   MessageRouter.exe --configure --server NAME [--port N] [--fingerprint FP] [--history-days N] [--allow-exit yes|no] [--scope machine|user]
 ///   MessageRouter.exe --autostart on|off [--all-users]
 ///   MessageRouter.exe --exit
-/// Both can be combined in one call. Returns null when the arguments contain no setup command (normal start).
+/// The commands can be combined in one call; they run in the order --exit, --configure, --autostart and stop
+/// at the first failure. <see cref="IsSetup"/> tells whether the arguments contain a setup command at all.
 /// </summary>
 internal static class Setup
 {
+    /// <summary>Exit codes: success, wrong arguments (help is printed), operation failed.</summary>
     public const int Ok = 0, UsageError = 1, Failed = 2;
+    /// <summary>Autostart entry: HKCU or HKLM Run key, value <see cref="RunName"/> (same as TrayApp uses).</summary>
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "MessageRouter";
 
+    /// <summary>Usage text printed for --help and after a usage error.</summary>
     public const string Help = """
         MessageRouter.exe – command line setup (no window, result in exit code: 0 ok, 1 usage error, 2 failed)
 
@@ -39,12 +47,15 @@ internal static class Setup
           --help
         """;
 
+    /// <summary>True when the command line contains a setup command (then <see cref="Run"/> handles it instead of starting the client).</summary>
     public static bool IsSetup(string[] args) =>
         args.Any(a => a is "--configure" or "--autostart" or "--exit" or "--help" or "-h" or "/?");
 
     /// <summary>Set by --exit: every running client of this Windows session ends (Local\ = per session).</summary>
     public const string ExitEventName = "Local\\MessageRouterClient-Exit";
 
+    /// <summary>Runs the setup commands found in <paramref name="args"/>.</summary>
+    /// <returns><see cref="Ok"/>, <see cref="UsageError"/> or <see cref="Failed"/> - the process exit code.</returns>
     public static int Run(string[] args)
     {
         AttachConsole(-1);   // WinExe: write into the calling console (cmd, PowerShell, deployment log)
@@ -61,9 +72,14 @@ internal static class Setup
         catch (Exception ex) { Err($"Error: {ex.Message}"); return Failed; }
     }
 
+    /// <summary>
+    /// --exit: signals the named exit event that every client of this session waits on (see TrayApp), then polls
+    /// for up to 15 seconds until no other MessageRouter process of this session is left.
+    /// </summary>
     private static int ExitRunning()
     {
         var me = System.Diagnostics.Process.GetCurrentProcess();
+        // other processes with our EXE name in our session (other users' sessions are not affected)
         bool Others(out int n)
         {
             n = System.Diagnostics.Process.GetProcessesByName(me.ProcessName)
@@ -82,9 +98,18 @@ internal static class Setup
             Out("Client ended.");
             return Ok;
         }
+        // manual-reset event: reset it, otherwise a client started later in this session would exit immediately
         finally { ev.Reset(); }
     }
 
+    /// <summary>
+    /// --configure: validates the given values and writes them into MessageRouter.json next to the EXE
+    /// (<c>--scope machine</c>, default) or into the user's client.json (<c>--scope user</c>).
+    /// </summary>
+    /// <remarks>
+    /// Only the keys given are changed; other settings in the file stay. A running client picks the change up
+    /// only after a restart.
+    /// </remarks>
     private static int Configure(string[] args)
     {
         var server = Arg(args, "--server");
@@ -133,6 +158,7 @@ internal static class Setup
 
         var dataDir = Path.GetFullPath(Arg(args, "--data") ?? ClientConfig.DefaultDataDir);
         var cfgArgs = new[] { "--data", dataDir };
+        // effective server before the change, to decide below whether the pinned server key must go
         var before = ClientConfig.Load(cfgArgs).Endpoint;
         var file = scope == "machine"
             ? Path.Combine(AppContext.BaseDirectory, "MessageRouter.json")
@@ -164,9 +190,11 @@ internal static class Setup
         return Ok;
     }
 
+    /// <summary>--autostart on|off: writes or removes the Run entry for this EXE, per user (HKCU) or with --all-users per machine (HKLM).</summary>
     private static int Autostart(string[] args)
     {
         var mode = (Arg(args, "--autostart") ?? "").ToLowerInvariant();
+        // "ein"/"aus": German spellings still accepted for old deployment scripts
         bool on = mode switch
         {
             "on" or "ein" or "1" or "true" => true,
@@ -199,15 +227,21 @@ internal static class Setup
         return k?.GetValue(RunName) as string;
     }
 
+    /// <summary>True when the current process runs elevated (member of the local Administrators role).</summary>
     private static bool IsAdmin() =>
         new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
+    /// <summary>True when another MessageRouter.exe runs in this session.</summary>
     private static bool IsRunning()
     {
         var me = Environment.ProcessId;
         return System.Diagnostics.Process.GetProcessesByName("MessageRouter").Any(p => p.Id != me && p.SessionId == System.Diagnostics.Process.GetCurrentProcess().SessionId);
     }
 
+    /// <summary>
+    /// Value after option <paramref name="name"/>, or null if the option is absent.
+    /// </summary>
+    /// <exception cref="UsageException">The option is present but has no value (end of line or next "--" option).</exception>
     private static string? Arg(string[] args, string name)
     {
         int i = Array.IndexOf(args, name);
@@ -218,8 +252,10 @@ internal static class Setup
     private static void Out(string s) => Console.WriteLine(s);
     private static void Err(string s) => Console.Error.WriteLine(s);
 
+    /// <summary>Attaches to the parent's console (-1 = ATTACH_PARENT_PROCESS) so a GUI-subsystem EXE can print.</summary>
     [DllImport("kernel32.dll")]
     private static extern bool AttachConsole(int processId);
 
+    /// <summary>Wrong command line; reported with exit code <see cref="UsageError"/> and the help text.</summary>
     private sealed class UsageException(string m) : Exception(m);
 }

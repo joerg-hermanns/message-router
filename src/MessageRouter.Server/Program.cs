@@ -1,25 +1,51 @@
+// Program.cs - entry point of MessageRouterServer.exe.
+//
+// The same EXE is the Windows service, a foreground server for testing ("run") and the admin command line
+// (approve, clients, history, ...). Cli.Run parses the command; ServerHost wires the parts of a running server
+// together (configuration, log, key, database, RouterServer, web admin) and restarts them when the web admin
+// changed the configuration.
+
 using System.Security.Cryptography;
 using System.ServiceProcess;
 using MessageRouter.Server;
 using MessageRouter.Shared;
 
+// UTF-8 so names with umlauts etc. in CLI tables show correctly
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 return Cli.Run(args);
 
+/// <summary>
+/// One running instance of the server: owns the configuration, log, key, database, the UDP server and the
+/// web admin, and disposes them together. A restart creates a new host (see <see cref="RunLoopAsync"/>).
+/// </summary>
 internal sealed class ServerHost : IDisposable
 {
+    /// <summary>Configuration loaded at start.</summary>
     public required ServerConfig Config { get; init; }
+    /// <summary>server.log.</summary>
     public required FileLog Log { get; init; }
+    /// <summary>The server key pair (DPAPI-protected server.key).</summary>
     public required KeyPair Key { get; init; }
+    /// <summary>The database.</summary>
     public required Db Db { get; init; }
+    /// <summary>The UDP server.</summary>
     public required RouterServer Server { get; init; }
+    /// <summary>Full path of the data folder.</summary>
     public required string DataDir { get; init; }
+    /// <summary>The web admin, or null when it is switched off or failed to start.</summary>
     public WebAdmin? Web { get; private set; }
+    /// <summary>Cancelled by <see cref="RequestRestart"/>; linked into the server's token in <see cref="RunAsync"/>.</summary>
     private readonly CancellationTokenSource _restart = new();
 
     /// <summary>Asks <see cref="RunLoopAsync"/> to start the server again with the current configuration (web admin "Apply").</summary>
     public void RequestRestart() => _restart.Cancel();
 
+    /// <summary>
+    /// Loads everything for a server start. A missing server.json means a fresh data folder: it is initialised
+    /// first (as "init" would do), so "run" or a just-installed service work without extra steps.
+    /// </summary>
+    /// <param name="dataDir">Data folder.</param>
+    /// <param name="console">Also write the log to the console (foreground "run").</param>
     public static ServerHost Create(string dataDir, bool console)
     {
         if (!File.Exists(Path.Combine(dataDir, "server.json"))) Admin.Init(dataDir, null);
@@ -30,11 +56,20 @@ internal sealed class ServerHost : IDisposable
         return new ServerHost { Config = cfg, Log = log, Key = key, Db = db, Server = new RouterServer(cfg, key, db, log), DataDir = dataDir };
     }
 
+    /// <summary>
+    /// Syncs the firewall rules, starts the web admin and runs the UDP server until <paramref name="ct"/> is
+    /// cancelled or a restart is requested.
+    /// </summary>
+    /// <remarks>
+    /// A web admin that cannot start (port in use, certificate problem) is logged but does not stop the
+    /// message service - delivering messages is more important than the admin UI.
+    /// </remarks>
     public async Task RunAsync(CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _restart.Token);
         Log.Info($"Message Router Server {AppInfo.Version} starting - data folder {DataDir}" +
                  (Environment.UserInteractive ? "" : " (Windows service)"));
+        // at every start, so a port changed in server.json / the web admin opens the new port in the firewall
         if (ServiceControl.IsAdmin())
         {
             try { Firewall.Sync(Config, Environment.ProcessPath!, m => Log.Info(m)); }
@@ -72,6 +107,7 @@ internal sealed class ServerHost : IDisposable
         }
     }
 
+    /// <summary>Closes the socket, the database and the key (the web admin is disposed in <see cref="RunAsync"/>).</summary>
     public void Dispose()
     {
         Server.Dispose();
@@ -80,8 +116,10 @@ internal sealed class ServerHost : IDisposable
     }
 }
 
+/// <summary>Command line of MessageRouterServer.exe: service entry, foreground run and admin commands.</summary>
 internal static class Cli
 {
+    /// <summary>Help text shown for "help" or an unknown command.</summary>
     private const string Usage = """
         Message Router Server
 
@@ -106,12 +144,17 @@ internal static class Cli
         Options: --data <folder> (default: %ProgramData%\MessageRouter, or environment variable MR_DATA)
         """;
 
+    /// <summary>Runs one command.</summary>
+    /// <param name="argv">Command line arguments.</param>
+    /// <returns>Process exit code: 0 ok, 1 usage error, 2 error (not found, I/O, access denied), others from ServiceControl.</returns>
     public static int Run(string[] argv)
     {
         var args = argv.ToList();
+        // options are taken out of the list first, so the positional arguments are left in order
         string dataDir = Take(args, "--data") ?? ServerConfig.DefaultDataDir;
         dataDir = Path.GetFullPath(dataDir);
 
+        // no arguments and no interactive session (e.g. started by the service control manager): run as service
         if (args.Count == 0 && !Environment.UserInteractive)
         {
             ServiceBase.Run(new RouterService(dataDir));
@@ -127,6 +170,7 @@ internal static class Cli
         {
             switch (args[0])
             {
+                // the command that "service install" registers as the service's binPath
                 case "service-run":
                     ServiceBase.Run(new RouterService(dataDir));
                     return 0;
@@ -259,6 +303,8 @@ internal static class Cli
                     return 1;
             }
         }
+        // expected problems (files, permissions, bad configuration) as a short message; anything else is a bug
+        // and keeps its stack trace
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or CryptographicException
                                        or ArgumentException or System.Text.Json.JsonException)
         {
@@ -269,6 +315,10 @@ internal static class Cli
         }
     }
 
+    /// <summary>
+    /// Opens the existing database for an admin command. Does not create one: a typo in --data should give an
+    /// error, not an empty new database.
+    /// </summary>
     private static Db OpenDb(string dataDir)
     {
         var cfg = ServerConfig.Load(dataDir);
@@ -276,6 +326,7 @@ internal static class Cli
         return new Db(cfg.DbFile);
     }
 
+    /// <summary>Removes the option <paramref name="name"/> and its value from <paramref name="args"/> and returns the value (null if absent).</summary>
     private static string? Take(List<string> args, string name)
     {
         int i = args.IndexOf(name);
@@ -285,7 +336,9 @@ internal static class Cli
         return v;
     }
 
+    /// <summary>Like <see cref="Take"/>, as a number; null if absent or not a number.</summary>
     private static int? TakeInt(List<string> args, string name) => Take(args, name) is { } s && int.TryParse(s, out var v) ? v : null;
 
+    /// <summary>Removes the switch <paramref name="name"/> from <paramref name="args"/>; true if it was there.</summary>
     private static bool Flag(List<string> args, string name) => args.Remove(name);
 }

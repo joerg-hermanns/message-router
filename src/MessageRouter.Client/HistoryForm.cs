@@ -1,3 +1,7 @@
+// HistoryForm.cs - the "Message history" window opened from the tray menu (or by double-clicking the tray
+// icon). A list of all messages in LocalStore on top, the selected message rendered below. It follows
+// LocalStore.Changed, so new and closed messages appear while the window is open.
+
 using System.Drawing;
 using MessageRouter.Shared;
 using CloseReason = MessageRouter.Shared.CloseReason;
@@ -8,11 +12,17 @@ namespace MessageRouter.Client;
 internal sealed class HistoryForm : Form
 {
     private readonly LocalStore _store;
+    /// <summary>One row per message; the row's Tag holds the message id.</summary>
     private readonly ListView _list;
+    /// <summary>The selected message, rendered like in the popup.</summary>
     private readonly RichTextBox _detail;
     private readonly float _fontSize;
+    /// <summary>Severity icons, keyed by the <see cref="Severity"/> name.</summary>
     private readonly ImageList _icons = new() { ImageSize = new Size(16, 16), ColorDepth = ColorDepth.Depth32Bit };
 
+    /// <summary>Builds the window and fills it from the store.</summary>
+    /// <param name="store">The local message store (read only here).</param>
+    /// <param name="fontSize">Font size for the message text (as in the popups).</param>
     public HistoryForm(LocalStore store, float fontSize)
     {
         _store = store;
@@ -50,14 +60,19 @@ internal sealed class HistoryForm : Form
 
         Fill();
         _store.Changed += OnChanged;
+        // unsubscribe, otherwise the store would keep the closed form alive and call into it
         FormClosed += (_, _) => _store.Changed -= OnChanged;
     }
 
     // the first Fill runs before the window exists – measure again once it does
     protected override void OnLoad(EventArgs e) { base.OnLoad(e); FitColumns(); }
 
+    /// <summary>
+    /// Store changed. Raised on any thread (often the network thread), so the refresh is posted to the UI thread.
+    /// </summary>
     private void OnChanged() { if (IsHandleCreated) BeginInvoke(Fill); }
 
+    /// <summary>Rebuilds the list from the store, keeping the selection (or selecting the newest message).</summary>
     private void Fill()
     {
         var selected = _list.SelectedItems.Count > 0 ? (string?)_list.SelectedItems[0].Tag : null;
@@ -79,6 +94,7 @@ internal sealed class HistoryForm : Form
     }
 
     private Font? _boldFont;
+    /// <summary>Bold variant of the list font for open messages; created once and shared by all rows.</summary>
     private Font _bold => _boldFont ??= new Font(_list.Font, FontStyle.Bold);
 
     /// <summary>Severity, date, sender and status as wide as their widest entry (open messages are bold);
@@ -104,13 +120,16 @@ internal sealed class HistoryForm : Form
         FitSubject();
     }
 
+    /// <summary>Gives the subject column (index 3) the width the other columns leave free, at least 200 logical pixels.</summary>
     private void FitSubject()
     {
         int used = 0;
         for (int i = 0; i < _list.Columns.Count; i++) if (i != 3) used += _list.Columns[i].Width;
+        // -4: leave room for the list border so no horizontal scroll bar appears
         _list.Columns[3].Width = Math.Max(LogicalToDeviceUnits(200), _list.ClientSize.Width - used - 4);
     }
 
+    /// <summary>Status column text for a message (the name is historical - the texts are English).</summary>
     private static string StateDe(HistoryEntry h) => h.State switch
     {
         "open" => "open",
@@ -120,19 +139,27 @@ internal sealed class HistoryForm : Form
         _ => h.State,
     };
 
+    /// <summary>Local time "HH:mm" of a Unix-ms timestamp, or "" when null.</summary>
     private static string Time(long? ms) => ms is long v ? Protocol.FromUnixMs(v).ToLocalTime().ToString("HH:mm") : "";
 
+    /// <summary>
+    /// Renders the selected message in the detail pane: a markup header (subject, sender, time, severity) is
+    /// put in front of the text and the whole thing converted to RTF in one go.
+    /// </summary>
     private void ShowSelected()
     {
         if (_list.SelectedItems.Count == 0) { _detail.Clear(); return; }
         var h = _store.Get((string)_list.SelectedItems[0].Tag!);
         if (h is null) return;
+        // subject and sender come from outside - escape them so they cannot inject markup into the header
         var head = $"# {(string.IsNullOrWhiteSpace(h.Title) ? "(no subject)" : Escape(h.Title))}\n" +
                    $"[gray]From {Escape(h.From)} · {Protocol.FromUnixMs(h.SentAt > 0 ? h.SentAt : h.ReceivedAt).ToLocalTime():yyyy-MM-dd HH:mm} · {h.Severity.Upper()}[/gray]\n---\n";
+        // plain text is escaped so it survives being rendered as markup together with the header
         var text = h.Format == "plain" ? Escape(h.Text) : h.Text;
         _detail.Rtf = Markup.ToRtf(head + text, "markup", _fontSize);
     }
 
+    /// <summary>Backslash-escapes the characters that have a meaning in the message markup.</summary>
     private static string Escape(string s)
     {
         var sb = new System.Text.StringBuilder();

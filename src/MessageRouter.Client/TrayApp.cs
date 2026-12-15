@@ -1,3 +1,15 @@
+// TrayApp.cs - the UI side of the client: the WinForms ApplicationContext that Program.cs runs with
+// Application.Run. It owns the tray icon and its menu, the popups and all secondary windows, and wires them
+// to ClientCore (network) and AlarmPlayer (sound).
+//
+// Threading: everything in this class runs on the single UI thread. ClientCore posts its events through the
+// SynchronizationContext captured in the constructor, so handlers here may touch controls directly. The only
+// foreign-thread entry is the "--exit" event wait, which is marshalled with _invoker.BeginInvoke.
+//
+// Forms lifecycle: History, Send, About and Log viewer are single-instance, non-modal windows - the field keeps
+// the last instance, and a second menu click activates it instead of opening another (IsDisposed tells whether
+// the user closed it). Popups are tracked in _popups until they report ClosedWith.
+
 using System.Drawing;
 using Microsoft.Win32;
 using MessageRouter.Shared;
@@ -6,6 +18,10 @@ using CloseReason = MessageRouter.Shared.CloseReason;
 namespace MessageRouter.Client;
 
 /// <summary>Tray icon with menu, shows popups and keeps them stacked in the lower right corner.</summary>
+/// <remarks>
+/// There is no main window: the application lives as long as this context, i.e. until <see cref="ApplicationContext.ExitThread"/>
+/// is called (menu "Exit", <c>MessageRouter.exe --exit</c>, or after a successful self update).
+/// </remarks>
 internal sealed class TrayApp : ApplicationContext
 {
     private readonly ClientConfig _cfg;
@@ -13,28 +29,47 @@ internal sealed class TrayApp : ApplicationContext
     private readonly LocalStore _store;
     private readonly ClientCore _core;
     private readonly NotifyIcon _tray;
+    /// <summary>Disabled first menu line showing the connection status; the "Start with Windows" toggle.</summary>
     private readonly ToolStripMenuItem _statusItem, _autostartItem;
+    /// <summary>Open popups in the order they were shown (used for stacking and for the count in the tray icon).</summary>
     private readonly List<PopupForm> _popups = [];
     private readonly AlarmPlayer _alarm;
+    /// <summary>
+    /// Hidden control created on the UI thread; its BeginInvoke is the way to get from a thread-pool callback
+    /// (the --exit wait) back onto the UI thread.
+    /// </summary>
     private readonly Control _invoker = new();
     private HistoryForm? _history;
     private SendForm? _sendForm;
+    /// <summary>"Send message ..." - visible only when the server granted send rights.</summary>
     private readonly ToolStripMenuItem _sendItem;
     private readonly TrayPromoter? _promoter;
     private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 30_000 };     // pending update: retry while messages are open
+    /// <summary>Previous connection state, to show balloon tips only on transitions.</summary>
     private ConnState _lastState = ConnState.Connecting;
+    /// <summary>
+    /// Named event (per session) that <c>MessageRouter.exe --exit</c> sets to ask a running client to quit -
+    /// used by the installer and by setup before replacing the EXE.
+    /// </summary>
     private readonly EventWaitHandle _exitEvent = new(false, EventResetMode.ManualReset, Setup.ExitEventName);
     private readonly RegisteredWaitHandle _exitWait;
+    /// <summary>Per-user autostart: HKCU Run key, value <see cref="RunName"/>.</summary>
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunName = "MessageRouter";
 
+    /// <summary>Builds tray icon and menu, starts the network core and re-shows messages left open last time.</summary>
+    /// <param name="cfg">Effective configuration.</param>
+    /// <param name="log">Client log.</param>
+    /// <remarks>Must be constructed on the UI thread (after the WinForms synchronization context exists).</remarks>
     public TrayApp(ClientConfig cfg, ILog log)
     {
         _cfg = cfg;
         _log = log;
+        // force the window handle now, otherwise BeginInvoke from another thread would fail
         _invoker.CreateControl();
         _store = new LocalStore(cfg);
+        // capture the UI context so ClientCore can post its events back to this thread
         _core = new ClientCore(cfg, _store, log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         _alarm = new AlarmPlayer(() => _core.SoundFile, cfg.DataDir, log);
 
@@ -71,6 +106,7 @@ internal sealed class TrayApp : ApplicationContext
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => ShowHistory();
         // MessageRouter.exe --exit (installer / update): end cleanly, so no orphaned tray icon stays behind
+        // executeOnlyOnce: the callback runs on a thread-pool thread exactly once when the event is set
         _exitWait = ThreadPool.RegisterWaitForSingleObject(_exitEvent, (_, _) =>
         {
             _log.Info("Exit requested (--exit)");
@@ -84,6 +120,7 @@ internal sealed class TrayApp : ApplicationContext
         };
         _pruneTimer.Start();
 
+        // subscribe before Start(), so no early event is missed
         _core.StateChanged += OnStateChanged;
         _core.RightsChanged += OnRightsChanged;
         _core.MessageArrived += ShowPopup;
@@ -93,6 +130,7 @@ internal sealed class TrayApp : ApplicationContext
         _core.Start();
 
         // messages that were open when the client was closed are shown again
+        // (History is newest first; Reverse shows the oldest first so the newest ends up on top of the stack)
         foreach (var h in _store.History.Where(h => h.State == "open").Reverse()) ShowPopup(h);
     }
 
@@ -101,9 +139,11 @@ internal sealed class TrayApp : ApplicationContext
     {
         _sendItem.Visible = _core.Rights != null;
         UpdateSendItem();
+        // rights withdrawn while the send window is open: close it, the server would refuse the send anyway
         if (_core.Rights is null && _sendForm is { IsDisposed: false }) _sendForm.Close();
     }
 
+    /// <summary>The send item stays visible while offline but is disabled, with a tooltip saying why.</summary>
     private void UpdateSendItem()
     {
         bool online = _core.State == ConnState.Online;
@@ -111,6 +151,7 @@ internal sealed class TrayApp : ApplicationContext
         _sendItem.ToolTipText = online ? null : "not connected to the server";
     }
 
+    /// <summary>Opens the send window (single instance) with the current rights.</summary>
     private void ShowSend()
     {
         if (_core.Rights is not { } rights) return;
@@ -119,12 +160,17 @@ internal sealed class TrayApp : ApplicationContext
         _sendForm.Show();
     }
 
+    /// <summary>
+    /// Reflects a connection state change in menu, tooltip and icon, and shows a balloon tip on the
+    /// transitions the user should know about (waiting for approval, approved, rejected, server key changed).
+    /// </summary>
     private void OnStateChanged()
     {
         UpdateSendItem();
         var st = _core.State;
         _statusItem.Text = _core.StateText;
         var tip = $"Message Router – {_core.StateText}";
+        // NotifyIcon.Text throws for more than 63 characters
         _tray.Text = tip.Length > 63 ? tip[..63] : tip;
         UpdateIcon();
         if (st != _lastState)
@@ -142,6 +188,7 @@ internal sealed class TrayApp : ApplicationContext
         _lastState = st;
     }
 
+    /// <summary>Redraws the tray icon (state color plus number of open popups); disposes the old icon to avoid a GDI handle leak.</summary>
     private void UpdateIcon()
     {
         var old = _tray.Icon;
@@ -150,10 +197,17 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     // ------------------------------------------------------------------------------------------ popups
+    /// <summary>
+    /// Shows a popup for a message (handler of <see cref="ClientCore.MessageArrived"/>; also used at start for
+    /// messages still open). Starts the alarm sound for critical messages.
+    /// </summary>
     private void ShowPopup(HistoryEntry e)
     {
+        // the server re-delivers until it has our receipt - a message that is already on screen is not shown twice,
+        // an important one is just brought to the front again
         var existing = _popups.FirstOrDefault(p => p.Entry.MsgId == e.MsgId);
         if (existing != null) { if (e.Severity >= Severity.High) existing.Activate(); return; }
+        // third argument: the popup's "Mute alarm" button - silences the alarm without confirming the message
         var popup = new PopupForm(e, _cfg.FontSize, (p, _) => _alarm.Stop(p.Entry.MsgId));
         popup.ClosedWith += OnPopupClosed;
         _popups.Add(popup);
@@ -165,6 +219,10 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>Installs a downloaded new version as soon as no message and no send window is open.</summary>
+    /// <remarks>
+    /// Restarting would close open popups (they come back after the restart, but the user would lose the
+    /// alarm/position) and a half-typed message in the send window would be lost - hence the wait.
+    /// </remarks>
     private void TryUpdate()
     {
         if (_core.Updater.ReadyVersion is null) { _updateTimer.Stop(); return; }
@@ -177,6 +235,10 @@ internal sealed class TrayApp : ApplicationContext
         if (_core.Updater.Apply()) ExitThread();
     }
 
+    /// <summary>
+    /// A popup was closed (confirmed, timed out or dismissed): stop its alarm, report the close to the server
+    /// (via the outbox) and close the gap in the stack.
+    /// </summary>
     private void OnPopupClosed(PopupForm p, string reason)
     {
         _popups.Remove(p);
@@ -187,11 +249,16 @@ internal sealed class TrayApp : ApplicationContext
         UpdateIcon();
     }
 
+    /// <summary>
+    /// Positions a new popup on the primary screen: critical ones centered (if <see cref="ClientConfig.CenterCritical"/>),
+    /// all others stacked above the existing ones from the lower right corner.
+    /// </summary>
     private void Layout(PopupForm p)
     {
         var area = Screen.PrimaryScreen!.WorkingArea;
         if (p.Entry.Severity == Severity.Critical && _cfg.CenterCritical)
         {
+            // several critical messages: offset each by 24 px so they do not hide each other completely
             int n = _popups.Count(x => x != p && x.Entry.Severity == Severity.Critical);
             p.Location = new Point(area.Left + (area.Width - p.Width) / 2 + n * 24, area.Top + (area.Height - p.Height) / 2 + n * 24);
             return;
@@ -205,6 +272,10 @@ internal sealed class TrayApp : ApplicationContext
         p.Location = new Point(area.Right - p.Width - 8, top);
     }
 
+    /// <summary>
+    /// Re-stacks the corner popups from the bottom after one was closed, so no gaps remain. Popups that do not
+    /// fit any more keep their (cascaded) position; centered critical popups are not moved.
+    /// </summary>
     private void Relayout()
     {
         var area = Screen.PrimaryScreen!.WorkingArea;
@@ -219,6 +290,7 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     // ------------------------------------------------------------------------------------------ menu
+    /// <summary>Opens the message history (single instance; menu item or double click on the tray icon).</summary>
     private void ShowHistory()
     {
         if (_history is { IsDisposed: false }) { _history.Activate(); return; }
@@ -228,6 +300,10 @@ internal sealed class TrayApp : ApplicationContext
 
     private AboutForm? _about;
 
+    /// <summary>
+    /// Opens the About window with a snapshot of connection, identity and installation details. The same
+    /// sections are put into the support mail, so support sees exactly what the user saw.
+    /// </summary>
     private void ShowInfo()
     {
         if (_about is { IsDisposed: false }) { _about.Activate(); return; }
@@ -256,6 +332,7 @@ internal sealed class TrayApp : ApplicationContext
                 new("Data folder", _cfg.DataDir),
             ]),
         };
+        // no support mail configured on the server: pass null, the About window then hides the "send" button
         _about = new AboutForm(AppInfo.Version, sections, ShowLogs, _core.SupportMail.Available ? () => SendLogs(sections) : null);
         _about.Show();
     }
@@ -270,6 +347,7 @@ internal sealed class TrayApp : ApplicationContext
             foreach (var r in s.Rows) sb.Append($"  {r.Label + ":",-18} {r.Value.Replace("\n", "\n" + new string(' ', 21))}\n");
         }
         sb.Append($"\nSent at {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n");
+        // read the values on the UI thread; only plain strings cross into the background task
         var (upn, machine, text) = (_core.Upn, _core.Machine, sb.ToString());
         return Task.Run(() => _core.SupportMail.SendAsync(upn, machine, text, CancellationToken.None));   // zipping and SMTP off the UI thread
     }
@@ -289,12 +367,17 @@ internal sealed class TrayApp : ApplicationContext
         _logs.Show();
     }
 
+    /// <summary>
+    /// True when the per-user Run key starts this very EXE. A Run entry pointing to another copy counts as
+    /// off, so toggling it on re-points autostart to the copy the user is running now.
+    /// </summary>
     private static bool AutostartEnabled()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);
         return k?.GetValue(RunName) is string s && s.Contains(Environment.ProcessPath!, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Menu "Start with Windows": adds or removes the HKCU Run entry for this EXE.</summary>
     private void ToggleAutostart()
     {
         using var k = Registry.CurrentUser.CreateSubKey(RunKey);
@@ -303,6 +386,11 @@ internal sealed class TrayApp : ApplicationContext
         _autostartItem.Checked = AutostartEnabled();
     }
 
+    /// <summary>
+    /// Tear-down when the application context ends. Popups are closed without reporting (handler removed first):
+    /// they stay "open" in the local history and are shown again at the next start, and the server keeps them as
+    /// unconfirmed. The core is disposed last so it can still say goodbye to the server.
+    /// </summary>
     protected override void ExitThreadCore()
     {
         foreach (var p in _popups.ToList()) { p.ClosedWith -= OnPopupClosed; p.Close(); }

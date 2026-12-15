@@ -1,3 +1,10 @@
+// Admin.cs - the admin commands of the command line (init, set-port, clients, approve/reject, delete, online,
+// groups, history, show) and the console table formatting they share.
+//
+// They work directly on the files and the database in the data folder, so they also work while the service
+// runs: the service reads the registration status from the database for every packet and re-reads
+// groups.json / client-send.json when they change.
+
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -8,6 +15,13 @@ namespace MessageRouter.Server;
 /// <summary>Administrative commands. They work on the data folder directly; the running service sees the changes at once.</summary>
 internal static class Admin
 {
+    /// <summary>
+    /// Creates or completes a data folder: restricted permissions, server.json, groups.json, client-send.json,
+    /// access.txt, server key, database, sound and update folders, firewall rules. Existing files are kept, so
+    /// it is safe to run again (service install does).
+    /// </summary>
+    /// <param name="dataDir">Data folder.</param>
+    /// <param name="port">UDP port for a new server.json, or to change in an existing one; null = keep.</param>
     /// <param name="manageFirewall">false: write "firewall": false into server.json (install --no-firewall)</param>
     public static void Init(string dataDir, int? port, bool? manageFirewall = null)
     {
@@ -46,8 +60,10 @@ internal static class Admin
             Console.WriteLine($"created: {access} (web admin only from this server – add your admin PCs)");
         }
         var cfg = ServerConfig.Load(dataDir);
+        // machine-scope DPAPI: the key can be read by the service account and admins on this computer only
         using var key = KeyPair.LoadOrCreate(cfg.KeyFile, DataProtectionScope.LocalMachine, out bool created);
         if (created) Console.WriteLine($"Server key created: {cfg.KeyFile}");
+        // opening the database creates the file and its tables
         using (new Db(cfg.DbFile)) { }
         Directory.CreateDirectory(cfg.SoundDir);
         Directory.CreateDirectory(cfg.UpdateDir);
@@ -73,6 +89,7 @@ internal static class Admin
         {
             var di = new DirectoryInfo(dir);
             var sec = new DirectorySecurity();
+            // break inheritance from %ProgramData% (where Users may read) and drop the inherited entries
             sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
                 sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl,
@@ -85,6 +102,10 @@ internal static class Admin
         }
     }
 
+    /// <summary>
+    /// Changes "port" in server.json as a text edit (keeps the comments). Replaces the first "port" in the file -
+    /// the top-level one in the default layout, since it comes before "web".
+    /// </summary>
     public static void SetPort(string dataDir, int port)
     {
         var path = Path.Combine(dataDir, "server.json");
@@ -96,6 +117,7 @@ internal static class Admin
     }
 
     // ------------------------------------------------------------------------------------------ listings
+    /// <summary>"clients": table of registrations, optionally only pending/approved/rejected.</summary>
     public static void Clients(Db db, string? filter)
     {
         var list = filter switch
@@ -116,6 +138,7 @@ internal static class Admin
         if (pending > 0) Console.WriteLine($"\n{pending} waiting for approval: MessageRouterServer approve <ID>   /   reject <ID>");
     }
 
+    /// <summary>"online": clients online now, or with <paramref name="all"/> every stored session.</summary>
     public static void Online(Db db, bool all)
     {
         var list = all ? db.AllSessions() : db.OnlineSessions();
@@ -129,6 +152,15 @@ internal static class Admin
         if (!all) Console.WriteLine($"\n{list.Count} Client(s) online, {list.Select(s => s.Upn).Distinct().Count()} user(s)");
     }
 
+    /// <summary>"approve" / "reject": sets the status of one registration or of all pending ones.</summary>
+    /// <param name="db">Database.</param>
+    /// <param name="query">Short id (prefix), UPN / sender name, or "--all-pending".</param>
+    /// <param name="status">The new <see cref="RegStatus"/>.</param>
+    /// <returns>0 done, 2 not found or ambiguous.</returns>
+    /// <remarks>
+    /// The key fingerprint is printed after a decision so the admin can verify which key was decided on.
+    /// The client learns the decision with its next heartbeat.
+    /// </remarks>
     public static int Decide(Db db, string query, string status)
     {
         if (query == "--all-pending")
@@ -155,6 +187,7 @@ internal static class Admin
         return 0;
     }
 
+    /// <summary>"delete": removes exactly one registration (and its sessions); 2 if not found or ambiguous.</summary>
     public static int Delete(Db db, string query)
     {
         var found = db.FindRegistrations(query);
@@ -164,6 +197,11 @@ internal static class Admin
         return 0;
     }
 
+    /// <summary>"history": the newest messages with a short preview and recipient counts.</summary>
+    /// <remarks>
+    /// In the counts, timeout is shown as "received" (the popup was shown, just not confirmed) and expired
+    /// recipients are listed separately.
+    /// </remarks>
     public static void History(Db db, int limit, string? upn)
     {
         var list = db.History(limit, upn);
@@ -186,8 +224,13 @@ internal static class Admin
               }));
     }
 
+    /// <summary>"show": one message with its text and the delivery state per recipient and per client.</summary>
+    /// <param name="db">Database.</param>
+    /// <param name="id">Full message id or an unambiguous prefix.</param>
+    /// <returns>0 shown, 2 not found.</returns>
     public static int Show(Db db, string id)
     {
+        // exact id first; a prefix only counts when it matches exactly one message
         var msg = db.GetMessage(id) ?? db.FindMessages(id) switch { [var one] => one, _ => null };
         if (msg is null) { Console.Error.WriteLine("Message not found"); return 2; }
         Console.WriteLine($"Message     {msg.Id}");
@@ -201,6 +244,7 @@ internal static class Admin
         Console.WriteLine();
         var q = RouterServer.BuildQueryResult(db, msg);
         var rows = new List<string[]>();
+        // one row per recipient, followed by one indented row per client it was sent to
         foreach (var r in q.Recipients)
         {
             rows.Add([r.Upn, StateDe(r.State), Time(r.ReceivedAt), Time(r.ConfirmedAt), "", "", "", ""]);
@@ -212,6 +256,7 @@ internal static class Admin
         return 0;
     }
 
+    /// <summary>"groups": every group with its members as written and as resolved against the known UPNs.</summary>
     public static void ShowGroups(Groups groups, Db db)
     {
         groups.Refresh();
@@ -228,16 +273,22 @@ internal static class Admin
     }
 
     // ------------------------------------------------------------------------------------------ formatting
+    /// <summary>Unix ms UTC as local time "dd.MM.yyyy HH:mm:ss"; "" for null.</summary>
     public static string Time(long? ms) => ms is long v ? Protocol.FromUnixMs(v).ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss") : "";
 
+    /// <summary>Relative time ("12 s ago", "5 min ago"), or the full time when older than an hour.</summary>
     private static string Ago(long ms)
     {
         var s = (Protocol.Now - ms) / 1000;
         return s < 60 ? $"{s} s ago" : s < 3600 ? $"{s / 60} min ago" : Time(ms);
     }
 
+    /// <summary>Cuts <paramref name="s"/> to <paramref name="n"/> characters, marking the cut with an ellipsis.</summary>
     private static string Shorten(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
 
+    // The *De helpers turn the stored English state codes into display texts (the names are left over from
+    // a German UI; the texts are English now).
+    /// <summary>Display text of a registration status.</summary>
     public static string StatusDe(string s) => s switch
     {
         RegStatus.Pending => "waiting",
@@ -246,6 +297,7 @@ internal static class Admin
         _ => s,
     };
 
+    /// <summary>Display text of a recipient state.</summary>
     private static string StateDe(string s) => s switch
     {
         RecipientStates.Pending => "open",
@@ -256,6 +308,7 @@ internal static class Admin
         _ => s,
     };
 
+    /// <summary>Display text of a close reason.</summary>
     private static string ReasonDe(string? s) => s switch
     {
         CloseReason.Confirmed => "(confirmed)",
@@ -264,6 +317,9 @@ internal static class Admin
         _ => s ?? "",
     };
 
+    /// <summary>Prints a plain text table: columns padded to their widest cell, a dash line under the header.</summary>
+    /// <param name="head">Column titles.</param>
+    /// <param name="rows">Cells; every row must have as many cells as <paramref name="head"/>.</param>
     public static void Table(string[] head, IEnumerable<string[]> rows)
     {
         var all = rows.ToList();

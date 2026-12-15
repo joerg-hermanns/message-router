@@ -1,3 +1,7 @@
+// AboutForm.cs - the "About" window of the tray client. It is a pure view: TrayApp collects the values
+// (connection, identity, keys, installation) into sections and passes callbacks for the "Show logs" and
+// "Send logfile to support" buttons, so this form knows nothing about ClientCore.
+
 using System.Drawing;
 using System.Text;
 using MessageRouter.Shared;
@@ -5,12 +9,22 @@ using MessageRouter.Shared;
 namespace MessageRouter.Client;
 
 /// <summary>Tray menu "About …": connection, identity and keys of this client – in aligned sections, copyable.</summary>
+/// <remarks>The values are a snapshot taken when the window opens; they are not refreshed while it is open.</remarks>
 internal sealed class AboutForm : Form
 {
     /// <summary>One line: label, value; <c>Mono</c> = fixed-width font (IDs, keys, addresses).</summary>
     public sealed record Row(string Label, string Value, bool Mono = false);
+    /// <summary>A titled group of rows (e.g. "Connection", "This client").</summary>
     public sealed record Section(string Title, IReadOnlyList<Row> Rows);
 
+    /// <summary>Builds the window (auto-sized to its content).</summary>
+    /// <param name="version">Client version shown in the header.</param>
+    /// <param name="sections">The values to show, in order.</param>
+    /// <param name="showLogs">Handler of "Show logs"; null hides the button.</param>
+    /// <param name="sendLogs">
+    /// Handler of "Send logfile to support", returning true on success; null hides the button (no support mail
+    /// account configured on the server).
+    /// </param>
     public AboutForm(string version, IReadOnlyList<Section> sections, Action? showLogs = null, Func<Task<bool>>? sendLogs = null)
     {
         Text = "Message Router – About";
@@ -29,6 +43,7 @@ internal sealed class AboutForm : Form
         var bold = new Font(Font, FontStyle.Bold);
         const int valueWidth = 560;
 
+        // two columns: labels (auto width) and values (fixed width, long values wrap via MaximumSize)
         var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill, Margin = Padding.Empty };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, valueWidth));
@@ -51,6 +66,7 @@ internal sealed class AboutForm : Form
             foreach (var r in s.Rows)
             {
                 grid.Controls.Add(new Label { Text = r.Label, AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(12, 3, 16, 3) }, 0, row);
+                // UseMnemonic = false: an "&" in a value (path, user name) is shown as is, not as an accelerator
                 grid.Controls.Add(new Label
                 {
                     Text = string.IsNullOrEmpty(r.Value) ? "–" : r.Value, AutoSize = true, UseMnemonic = false,
@@ -85,12 +101,14 @@ internal sealed class AboutForm : Form
             bool ok = false;
             try { ok = await sendLogs!(); }
             catch (Exception) { ok = false; }
+            // the user may have closed the window while the mail was being sent
             if (IsDisposed) return;
             send.Text = "Send logfile to support";
             send.Enabled = true;
             if (ok) MessageBox.Show(this, "The log file was sent to support.", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Information);
             else MessageBox.Show(this, "Unable to send now, please try again later.", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         };
+        // RightToLeft: the first button added (OK) ends up at the right edge
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 16, 0, 0) };
         buttons.Controls.Add(ok);
         buttons.Controls.Add(copy);

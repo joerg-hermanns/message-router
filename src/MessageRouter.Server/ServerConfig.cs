@@ -1,16 +1,32 @@
+// ServerConfig.cs - the server configuration (server.json in the data folder) and the paths of all data files.
+//
+// server.json is JSON with comments (read with JsonConfig). It is loaded once at start; a change needs a restart
+// of the service (the web admin does that itself via ServerHost.RequestRestart). The default files written by
+// "init" (server.json, groups.json) are also defined here.
+
 using System.Net;
 using System.Text.Json.Nodes;
 using MessageRouter.Shared;
 
 namespace MessageRouter.Server;
 
+/// <summary>
+/// Immutable server settings from server.json plus the file layout of the data folder. Missing values get
+/// their defaults; out-of-range values are clamped in <see cref="Load"/>.
+/// </summary>
 public sealed class ServerConfig
 {
+    /// <summary>Data folder (server.json, key, database, log, ...); default %ProgramData%\MessageRouter.</summary>
     public string DataDir { get; init; } = "";
+    /// <summary>Address the UDP socket binds to; :: = all IPv4 and IPv6 addresses.</summary>
     public IPAddress Listen { get; init; } = IPAddress.IPv6Any;
+    /// <summary>UDP port for clients and senders.</summary>
     public int Port { get; init; } = Protocol.DefaultPort;
+    /// <summary>Heartbeat interval told to the clients in every StatusMsg (5-300 s).</summary>
     public int HeartbeatSeconds { get; init; } = 25;
+    /// <summary>A client without heartbeat for this long counts as offline; 0 in the file = 3 x heartbeat + 15 s.</summary>
     public int OfflineAfterSeconds { get; init; } = 90;
+    /// <summary>How long a message waits for recipients that are offline (0 = only about 2 minutes, for the users online now).</summary>
     public int OfflineQueueHours { get; init; } = 24;
     /// <summary>
     /// Messages with display time 0 (until confirmed): a recipient who has not confirmed this many hours after receiving
@@ -23,24 +39,37 @@ public sealed class ServerConfig
     public string ClientUpdateFolder { get; init; } = "";
     /// <summary>Clients download a new version at a random time within this many minutes (spreads the load).</summary>
     public int ClientUpdateSpreadMinutes { get; init; } = 1;
+    /// <summary>Messages older than this many days are deleted from the history (at least 1).</summary>
     public int HistoryDays { get; init; } = 365;
+    /// <summary>Longest accepted message text in characters (100-30000).</summary>
     public int MaxTextLength { get; init; } = Protocol.MaxTextLength;
+    /// <summary>UPN patterns (* and ?) of clients that are approved without the admin. Never applies to senders.</summary>
     public List<string> AutoApprove { get; init; } = [];
+    /// <summary>Minimum level written to server.log.</summary>
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
+    /// <summary>server.log is rotated at this size (MB).</summary>
     public int LogMaxSizeMb { get; init; } = 5;
+    /// <summary>Number of rotated log files kept.</summary>
     public int LogKeep { get; init; } = 5;
     /// <summary>Web admin: HTTPS port (0 = off), listen address, certificate thumbprint (empty = self-signed), allowed accounts/groups.</summary>
     public int WebPort { get; init; } = DefaultWebPort;
+    /// <summary>Address the web admin listens on.</summary>
     public IPAddress WebListen { get; init; } = IPAddress.IPv6Any;
+    /// <summary>Thumbprint (upper-case hex, no spaces) of a certificate in LocalMachine\My; null = self-signed.</summary>
     public string? WebCertificate { get; init; }
+    /// <summary>Windows accounts / groups (or SIDs) allowed to log on to the web admin.</summary>
     public List<string> WebAdmins { get; init; } = [DefaultWebAdmin];
+    /// <summary>Extra DNS names for the self-signed web certificate.</summary>
     public List<string> WebNames { get; init; } = [];
     /// <summary>Keep the Windows firewall rules for the ports in sync (needs administrator rights).</summary>
     public bool ManageFirewall { get; init; } = true;
 
+    /// <summary>Default HTTPS port of the web admin.</summary>
     public const int DefaultWebPort = 47843;
+    /// <summary>Default web admin group (the local Administrators; works on every Windows language).</summary>
     public const string DefaultWebAdmin = @"BUILTIN\Administrators";
 
+    // ------------------------------------------------------------------ files in the data folder
     public string ConfigFile => Path.Combine(DataDir, "server.json");
     public string GroupsFile => Path.Combine(DataDir, "groups.json");
     public string SendRightsFile => Path.Combine(DataDir, "client-send.json");
@@ -53,10 +82,17 @@ public sealed class ServerConfig
     public string AccessFile => Path.Combine(DataDir, "access.txt");
     public string WebCertFile => Path.Combine(DataDir, "web-cert.bin");
 
+    /// <summary>Data folder when no --data is given: environment variable MR_DATA, else %ProgramData%\MessageRouter.</summary>
     public static string DefaultDataDir =>
         Environment.GetEnvironmentVariable("MR_DATA") is { Length: > 0 } d ? d
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MessageRouter");
 
+    /// <summary>Reads server.json from <paramref name="dataDir"/> (a missing file means all defaults).</summary>
+    /// <exception cref="InvalidDataException">An address or port in the file is invalid.</exception>
+    /// <remarks>
+    /// Numeric values are clamped to sane ranges instead of being rejected, so a typo does not stop the service.
+    /// Only listen addresses and ports are hard errors, because guessing them would open the wrong socket.
+    /// </remarks>
     public static ServerConfig Load(string dataDir)
     {
         var path = Path.Combine(dataDir, "server.json");
@@ -67,6 +103,7 @@ public sealed class ServerConfig
         var web = o["web"] as JsonObject ?? new JsonObject();
         var webListenStr = web.Str("listen", "::")!;
         if (!IPAddress.TryParse(webListenStr, out var webListen)) throw new InvalidDataException($"server.json: web.listen '{webListenStr}' is not an IP address");
+        // "admins" missing -> default group; present but empty -> nobody (an explicit choice of the admin)
         var webAdmins = web.ContainsKey("admins") ? web.StrList("admins") : [DefaultWebAdmin];
         var levelStr = log.Str("level", "INFO")!.ToUpperInvariant();
         var level = levelStr switch
@@ -104,10 +141,15 @@ public sealed class ServerConfig
         if (cfg.WebPort is < 0 or > 65535) throw new InvalidDataException("server.json: web.port must be between 0 (off) and 65535");
 
         if (cfg.Port is < 1 or > 65535) throw new InvalidDataException("server.json: port must be between 1 and 65535");
+        // default offline detection: three missed heartbeats plus some slack for network delays
         if (cfg.OfflineAfterSeconds <= 0) cfg = cfg.With(offlineAfter: cfg.HeartbeatSeconds * 3 + 15);
         return cfg;
     }
 
+    /// <summary>
+    /// Copy with another <see cref="OfflineAfterSeconds"/> (the properties are init-only).
+    /// Note: every new property must be added here too, or it is lost when the default offline time applies.
+    /// </summary>
     private ServerConfig With(int offlineAfter) => new()
     {
         DataDir = DataDir, Listen = Listen, Port = Port, HeartbeatSeconds = HeartbeatSeconds, OfflineAfterSeconds = offlineAfter,
@@ -118,6 +160,15 @@ public sealed class ServerConfig
 
     // ------------------------------------------------------------------ changing single values in the text (keeps comments)
     /// <summary>Sets a top-level value ("firewall": false) in the text of server.json, keeping comments.</summary>
+    /// <param name="text">Current file text.</param>
+    /// <param name="key">Property name (used in a regex unescaped - only pass plain names).</param>
+    /// <param name="rawJson">The new value as JSON text (true, 42, "x").</param>
+    /// <returns>The changed text.</returns>
+    /// <remarks>
+    /// A text edit instead of parse-and-serialize, because serializing would drop the explanatory comments.
+    /// Replaces the first occurrence of the key with a scalar value; if the key is missing it is inserted right
+    /// after the opening brace. The first match could in theory be a nested key with the same name.
+    /// </remarks>
     public static string SetTopLevel(string text, string key, string rawJson)
     {
         var rx = new System.Text.RegularExpressions.Regex($"(\"{key}\"\\s*:\\s*)(true|false|-?\\d+|\"[^\"]*\")");
@@ -128,10 +179,16 @@ public sealed class ServerConfig
     }
 
     /// <summary>Replaces web.admins in the text of server.json, keeping comments.</summary>
+    /// <remarks>
+    /// Order of attempts: replace an existing "admins" array; else insert it into an existing "web" object; else add
+    /// a new "web" object at the top. Relaxed escaping keeps backslashes in account names readable
+    /// (DOMAIN\\user instead of \ escapes).
+    /// </remarks>
     public static string SetWebAdmins(string text, IEnumerable<string> admins)
     {
         var json = System.Text.Json.JsonSerializer.Serialize(admins.ToList(),
             new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        // same style as the hand-written file: a space after each comma
         json = json.Replace("\",\"", "\", \"");
         var rx = new System.Text.RegularExpressions.Regex("(\"admins\"\\s*:\\s*)\\[[^\\]]*\\]");
         if (rx.IsMatch(text)) return rx.Replace(text, m => m.Groups[1].Value + json, 1);
@@ -143,6 +200,7 @@ public sealed class ServerConfig
         return text.Insert(brace + 1, $"\n  \"web\": {{ \"admins\": {json} }},");
     }
 
+    /// <summary>server.json written by "init": every setting with its default and an explanation.</summary>
     public const string DefaultConfigJson = """
         {
           // Message Router server – changes need a restart of the service (MessageRouterServer service restart)
@@ -170,6 +228,7 @@ public sealed class ServerConfig
         }
         """;
 
+    /// <summary>Example groups.json written by "init".</summary>
     public const string DefaultGroupsJson = """
         {
           // Groups: name → members. A member is a UPN, a pattern with * (matches the UPNs of approved clients)

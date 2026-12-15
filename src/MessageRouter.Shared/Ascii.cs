@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Text;
 
+// Ascii.cs - transliteration to 7-bit ASCII. Used by FileLog (every log line of server, client and sender goes
+// through it) so log files read correctly in any editor, regardless of the code page it assumes.
+
 namespace MessageRouter.Shared;
 
 /// <summary>
@@ -10,6 +13,8 @@ namespace MessageRouter.Shared;
 /// </summary>
 public static class Ascii
 {
+    // Explicit replacements for characters that the generic "strip the accent" rule below cannot handle
+    // (punctuation, symbols, special spaces) or would handle wrongly for German ("ae" instead of "a").
     private static readonly Dictionary<char, string> Map = new()
     {
         ['–'] = "-", ['—'] = "-", ['−'] = "-", ['‐'] = "-", ['‑'] = "-",
@@ -23,9 +28,11 @@ public static class Ascii
         ['€'] = "EUR", ['§'] = "S.", ['©'] = "(c)", ['®'] = "(R)",
     };
 
+    /// <summary>Returns <paramref name="text"/> as printable 7-bit ASCII (see the class description); null gives "".</summary>
     public static string Clean(string? text)
     {
         if (string.IsNullOrEmpty(text)) return text ?? "";
+        // fast path: most log lines are plain ASCII already - return the same string without allocating
         bool plain = true;
         foreach (var c in text)
             if (c > 0x7E || (c < 0x20 && c is not ('\t' or '\r' or '\n'))) { plain = false; break; }

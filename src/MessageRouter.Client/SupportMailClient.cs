@@ -1,3 +1,7 @@
+// SupportMailClient.cs - the client side of "Send logfile to support" (README "Send logfile to support").
+// ClientCore.SyncSupportMail feeds it the SMTP settings from the server whenever the status hash changes;
+// TrayApp/AboutForm call SendAsync when the user clicks the button.
+
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,15 +15,24 @@ namespace MessageRouter.Client;
 /// encrypted with DPAPI for the logged-on user (only this user on this computer can read it), so it also works while
 /// the server is unreachable. Sending zips client.log (and client.log.1) and mails it to the support address.
 /// </summary>
+/// <remarks>
+/// The stored blob is DPAPI(<c>hash + "\n" + settings JSON</c>). Keeping the server's hash inside the encrypted
+/// blob lets the client compare it with <see cref="StatusMsg.SupportMail"/> after a restart without fetching
+/// the settings again.
+/// </remarks>
 public sealed class SupportMailClient
 {
+    /// <summary>Key in client.json under which the encrypted blob is stored.</summary>
     private const string Key = "supportMail";
+    /// <summary>Additional DPAPI entropy, so other programs of the same user cannot unprotect the blob by accident.</summary>
     private static readonly byte[] Entropy = Encoding.ASCII.GetBytes("MessageRouter client support mail v1");
     private readonly ClientConfig _cfg;
     private readonly ILog _log;
     private readonly object _lock = new();
+    /// <summary>Current settings and the server's hash of them; null when none are known.</summary>
     private (SupportMailSettings Settings, string Hash)? _current;
 
+    /// <summary>Loads a previously stored mail account from client.json (if readable for this user).</summary>
     public SupportMailClient(ClientConfig cfg, ILog log)
     {
         _cfg = cfg;
@@ -27,9 +40,12 @@ public sealed class SupportMailClient
         _current = Load();
     }
 
+    /// <summary>The per-user client.json (shared with other settings; only the <see cref="Key"/> entry is touched).</summary>
     private string File => Path.Combine(_cfg.DataDir, "client.json");
 
+    /// <summary>True when a mail account is known, i.e. the "Send logfile to support" button can be offered.</summary>
     public bool Available { get { lock (_lock) return _current != null; } }
+    /// <summary>The server's hash of the settings held, or null; compared with <see cref="StatusMsg.SupportMail"/>.</summary>
     public string? Hash { get { lock (_lock) return _current?.Hash; } }
 
     /// <summary>Stores the settings from the server (null: removed there). True when something changed.</summary>
@@ -54,6 +70,7 @@ public sealed class SupportMailClient
         }
     }
 
+    /// <summary>Reads and decrypts the stored blob; null when there is none or it cannot be read.</summary>
     private (SupportMailSettings, string)? Load()
     {
         try
@@ -71,6 +88,7 @@ public sealed class SupportMailClient
         }
     }
 
+    /// <summary>Writes (or with null removes) the blob in client.json, leaving the other keys as they are.</summary>
     private void Write(string? blob)
     {
         try { JsonConfig.Update(File, new Dictionary<string, JsonNode?> { [Key] = blob is null ? null : JsonValue.Create(blob) }); }
@@ -81,6 +99,11 @@ public sealed class SupportMailClient
     }
 
     /// <summary>Zips the log and mails it. False: not sent (the reason is in client.log, the user gets a short message).</summary>
+    /// <param name="upn">User, for the subject line.</param>
+    /// <param name="machine">Computer name, for the subject and the attachment name.</param>
+    /// <param name="about">The About window's values as text, put into the mail body.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <remarks>Never throws except on cancellation; runs on a background thread (called via Task.Run).</remarks>
     public async Task<bool> SendAsync(string upn, string machine, string about, CancellationToken ct)
     {
         SupportMailSettings? s;
@@ -107,11 +130,14 @@ public sealed class SupportMailClient
     }
 
     /// <summary>client.log and client.log.1 (read while the logger keeps writing) in one zip.</summary>
+    /// <param name="stamp">Time of the send (currently unused inside; the caller uses it for the file name).</param>
+    /// <returns>The zip file as bytes (held in memory; the log is capped by logMaxSizeMb).</returns>
     internal byte[] ZipLogs(DateTime stamp)
     {
         var ms = new MemoryStream();
         using (var z = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
+            // older file first, so the zip lists them in chronological order
             foreach (var f in new[] { _cfg.LogFile + ".1", _cfg.LogFile })
             {
                 if (!System.IO.File.Exists(f)) continue;
@@ -125,5 +151,6 @@ public sealed class SupportMailClient
         return ms.ToArray();
     }
 
+    /// <summary>Replaces everything but ASCII letters, digits, '-' and '_' with '_' (safe in a file name).</summary>
     private static string Safe(string s) => new(s.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray());
 }

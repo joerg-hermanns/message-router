@@ -1,8 +1,17 @@
+// Program.cs (MessageRouter.Send) - the command line sender mrsend.exe for scripts, monitoring systems and
+// scheduled tasks (README "Sending messages").
+//
+// Each call is short-lived: connect to the server (encrypted UDP link from the shared library), register
+// with the sender key (Kind = sender), run one command and exit with an exit code scripts can test.
+// The sender key lives in %LOCALAPPDATA%\MessageRouter\sender (DPAPI-protected per Windows user); the
+// administrator approves it once on the server, exactly like a client.
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using MessageRouter.Shared;
 
+// UTF-8 without BOM, so piped output (message ID with --quiet) is clean for the calling script
 Console.OutputEncoding = new UTF8Encoding(false);
 return await Sender.Run(args);
 
@@ -12,6 +21,7 @@ return await Sender.Run(args);
 /// </summary>
 internal static class Sender
 {
+    /// <summary>Process exit codes (documented in the usage text).</summary>
     public const int ExitOk = 0, ExitUsage = 1, ExitError = 2, ExitNotApproved = 3, ExitNotDelivered = 4;
 
     private const string Usage = """
@@ -39,8 +49,12 @@ internal static class Sender
         Exit codes: 0 ok · 1 invalid usage · 2 error / server unreachable · 3 sender not approved · 4 not delivered (in time)
         """;
 
+    /// <summary>--quiet: no informational output; "send" then prints only the message ID.</summary>
     private static bool _quiet;
 
+    /// <summary>Parses the command and runs it.</summary>
+    /// <param name="argv">Command line: command word first, then options.</param>
+    /// <returns>One of the Exit* codes. Expected failures (network, server errors, usage) are reported on stderr, not thrown.</returns>
     public static async Task<int> Run(string[] argv)
     {
         var a = new Args(argv);
@@ -49,6 +63,7 @@ internal static class Sender
         _quiet = a.Flag("--quiet");
         try
         {
+            // configure only writes mrsend.json - it needs neither a key nor the server
             if (a.Command == "configure") return Configure(a);
             var cfg = Config(a);
             Directory.CreateDirectory(cfg.DataDir);
@@ -107,6 +122,12 @@ internal static class Sender
     }
 
     // ------------------------------------------------------------------------------------------ send
+    /// <summary>
+    /// "send": collects the message from options / message file / stdin, registers, sends and optionally
+    /// polls the delivery status until all recipients have received (or confirmed) it or <c>--wait</c> expires.
+    /// </summary>
+    /// <returns><see cref="ExitOk"/>, <see cref="ExitNotApproved"/>, <see cref="ExitError"/> (server refused) or
+    /// <see cref="ExitNotDelivered"/> (not all recipients reached within --wait).</returns>
     private static async Task<int> Send(Args a, SenderConfig cfg, KeyPair key)
     {
         // --message-file: all fields in one UTF-8 JSON file – no quoting problems with titles and multi-line texts
@@ -116,6 +137,9 @@ internal static class Sender
             var o = (mf == "-" ? JsonNode.Parse(ReadStdin(), documentOptions: JsonConfig.DocOptions)
                                : JsonNode.Parse(File.ReadAllText(mf, Encoding.UTF8), documentOptions: JsonConfig.DocOptions)) as JsonObject
                     ?? throw new UsageException("--message-file: JSON object expected");
+            // The file's fields are turned into synthetic command line options, so the rest of Send() has one code
+            // path. "text" maps to --text-raw (not --text) so a literal backslash-n in the JSON text is not
+            // turned into a line break - JSON already has a proper "\n" escape.
             foreach (var target in o.StrList("to")) a.Add("--to", target);
             foreach (var (k, opt) in new[] { ("title", "--title"), ("text", "--text-raw"), ("severity", "--severity"), ("timeout", "--timeout"),
                                              ("from", "--from"), ("wait", "--wait") })
@@ -123,6 +147,7 @@ internal static class Sender
             if (o.Str("format") == "plain" && !a.Flag("--plain")) a.AddFlag("--plain");
             if (o.Bool("waitConfirm", false)) a.AddFlag("--wait-confirm");
         }
+        // --to may be repeated and each value may hold a comma/semicolon separated list
         var to = a.Values("--to").SelectMany(t => t.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
         if (to.Count == 0) throw new UsageException("--to missing");
         var text = a.Value("--text") ?? a.Value("--text-raw");
@@ -132,6 +157,7 @@ internal static class Sender
             if (text != null) throw new UsageException("--text and --text-file cannot be combined");
             text = file == "-" ? ReadStdin() : File.ReadAllText(file, Encoding.UTF8);
         }
+        // no text option but something piped in (e.g. "command | mrsend send --to @it"): use stdin
         else if (text is null && Console.IsInputRedirected) text = ReadStdin();
         if (string.IsNullOrWhiteSpace(text)) throw new UsageException("no text (--text, --text-file or stdin)");
         text = text.Replace("\r\n", "\n").TrimEnd('\n', ' ', '\t');
@@ -145,6 +171,7 @@ internal static class Sender
         if (a.Value("--wait") is { Length: > 0 } ws && !int.TryParse(ws, out wait)) throw new UsageException("--wait: seconds");
         bool waitConfirm = a.Flag("--wait-confirm");
 
+        // every call registers again: the server identifies the sender by its key, and the answer tells whether it is approved
         using var link = await Connect(cfg, key);
         if (await Register(link, cfg, key, silent: true) != RegStatus.Approved) return ExitNotApproved;
 
@@ -159,6 +186,8 @@ internal static class Sender
         if (_quiet) Console.WriteLine(res.MsgId);
         if (wait <= 0) return ExitOk;
 
+        // poll the status every 1.5 s. Delivered = received, confirmed or shown-and-timed-out; with
+        // --wait-confirm only an explicit confirmation counts.
         var until = DateTime.UtcNow.AddSeconds(wait);
         QueryResultMsg q;
         while (true)
@@ -173,12 +202,14 @@ internal static class Sender
         return ok ? ExitOk : ExitNotDelivered;
     }
 
+    /// <summary>Reads all of stdin as UTF-8 (independent of the console code page).</summary>
     private static string ReadStdin()
     {
         using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         return reader.ReadToEnd();
     }
 
+    /// <summary>Prints the delivery status of a message: one line per recipient, below it one line per client (machine).</summary>
     private static void PrintStatus(QueryResultMsg q)
     {
         static string T(long? ms) => ms is long v ? Protocol.FromUnixMs(v).ToLocalTime().ToString("dd.MM. HH:mm:ss") : "–";
@@ -197,6 +228,10 @@ internal static class Sender
     }
 
     // ------------------------------------------------------------------------------------------ connection
+    /// <summary>
+    /// Opens the encrypted link to the server. Without a configured fingerprint the first server key seen is
+    /// pinned in server.pin (trust on first use) and checked on every later call.
+    /// </summary>
     private static async Task<ServerLink> Connect(SenderConfig cfg, KeyPair key)
     {
         var link = new ServerLink(key, new LinkOptions
@@ -207,6 +242,12 @@ internal static class Sender
         catch { link.Dispose(); throw; }
     }
 
+    /// <summary>Registers the sender (public key, name, machine) and reports the approval state.</summary>
+    /// <param name="link">Connected link.</param>
+    /// <param name="cfg">Sender settings (the name is the sender identity shown to recipients and admins).</param>
+    /// <param name="key">Sender key; its short ID is what the administrator approves.</param>
+    /// <param name="silent">Suppress the "approved" note (used before send/status); problems are always printed.</param>
+    /// <returns>The <see cref="RegStatus"/> value from the server.</returns>
     private static async Task<string> Register(ServerLink link, SenderConfig cfg, KeyPair key, bool silent = false)
     {
         var st = await link.RequestAsync<StatusMsg>(new RegisterMsg
@@ -231,9 +272,11 @@ internal static class Sender
         return st.Status;
     }
 
+    /// <summary>Informational output, suppressed by --quiet.</summary>
     private static void Info(string s) { if (!_quiet) Console.WriteLine(s); }
 
     // ------------------------------------------------------------------------------------------ config
+    /// <summary>"configure": validates the given settings and writes them into mrsend.json next to the EXE (other keys stay).</summary>
     private static int Configure(Args a)
     {
         var values = new Dictionary<string, JsonNode?>();
@@ -275,8 +318,14 @@ internal static class Sender
         return ExitOk;
     }
 
+    /// <summary>Effective sender settings.</summary>
     private sealed record SenderConfig(string Server, int Port, string? Fingerprint, string Name, string DataDir);
 
+    /// <summary>
+    /// Builds the settings: command line options win over mrsend.json next to the EXE, which wins over the
+    /// defaults (server "messagerouter", default port, name "user@machine", data folder under %LOCALAPPDATA%).
+    /// </summary>
+    /// <remarks>Unlike the tray client, mrsend does not look the server up in DNS.</remarks>
     private static SenderConfig Config(Args a)
     {
         var file = JsonConfig.Load(Path.Combine(AppContext.BaseDirectory, "mrsend.json")) ?? new JsonObject();
@@ -291,16 +340,25 @@ internal static class Sender
             Path.GetFullPath(Environment.ExpandEnvironmentVariables(dataDir)));
     }
 
+    /// <summary>Wrong command line; reported with <see cref="ExitUsage"/> and the usage text.</summary>
     private sealed class UsageException(string m) : Exception(m);
 
     /// <summary>Minimal parser: first word = command, "--name value", repeatable options, flags.</summary>
+    /// <remarks>Mutable: <c>Add</c>/<c>AddFlag</c> let a message file inject options after parsing.</remarks>
     private sealed class Args
     {
         private readonly List<string> _a;
+        /// <summary>First argument (the command word), or null for an empty command line.</summary>
         public string? Command => _a.FirstOrDefault();
         public Args(string[] a) { _a = [.. a]; }
+        /// <summary>
+        /// i-th argument that does not start with "--" (index 0 = the command). Note: option values also count
+        /// as positional here, so a positional argument should come before any "--option value".
+        /// </summary>
         public string? Positional(int i) => _a.Where((x, j) => j == 0 || !x.StartsWith("--")).ElementAtOrDefault(i);
+        /// <summary>Value of the last occurrence of an option (later ones win), or null.</summary>
         public string? Value(string name) => Values(name).LastOrDefault();
+        /// <summary>Values of all occurrences of a repeatable option, in order.</summary>
         public List<string> Values(string name)
         {
             var r = new List<string>();

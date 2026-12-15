@@ -1,5 +1,9 @@
 using System.Text;
 
+// Markup.cs - parser and renderers for the message text format "markup". The client renders popups with ToRtf
+// (RichTextBox) and tray balloons / history lists with ToPlain; the server uses it for its web admin and
+// command line output. The parser never fails: anything it does not understand is shown as literal text.
+
 namespace MessageRouter.Shared;
 
 /// <summary>
@@ -15,20 +19,26 @@ namespace MessageRouter.Shared;
 /// </summary>
 public static class Markup
 {
+    /// <summary>Color tag names, in the order of <see cref="Colors"/>; <see cref="Run.Color"/> is index + 1.</summary>
     public static readonly string[] ColorNames = ["red", "green", "blue", "orange", "gray", "purple"];
     // RTF color table entries (index 1..n)
     private static readonly (int R, int G, int B)[] Colors =
         [(0xC0, 0x00, 0x00), (0x00, 0x80, 0x00), (0x00, 0x50, 0xC8), (0xE0, 0x70, 0x00), (0x70, 0x70, 0x70), (0x80, 0x00, 0x80)];
 
+    /// <summary>Inline styles of a <see cref="Run"/>; can be combined.</summary>
     [Flags]
     public enum Style { None = 0, Bold = 1, Italic = 2, Underline = 4, Strike = 8, Code = 16 }
 
+    /// <summary>Block type of a line.</summary>
     public enum LineKind { Normal, Heading1, Heading2, Bullet, Rule }
 
+    /// <summary>A piece of text with one style and color (0 = default color, 1..n = <see cref="ColorNames"/>[n - 1]).</summary>
     public readonly record struct Run(string Text, Style Style, int Color);
 
+    /// <summary>One parsed line: its block type and its inline runs (empty for a rule or an empty line).</summary>
     public sealed record Line(LineKind Kind, List<Run> Runs);
 
+    /// <summary>Parses markup text into lines and runs. Trailing empty lines are removed.</summary>
     public static List<Line> Parse(string text)
     {
         var lines = new List<Line>();
@@ -51,8 +61,18 @@ public static class Markup
         return lines;
     }
 
+    /// <summary>Unifies line breaks (CRLF, CR) to LF.</summary>
     private static string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
 
+    /// <summary>
+    /// Parses the inline formatting of one line into runs. Styles are toggles; colors nest (a stack, so
+    /// "[red]a [blue]b[/blue] c[/red]" works, and "[/]" closes the innermost color).
+    /// </summary>
+    /// <remarks>
+    /// Like Markdown, a marker only opens when it is followed by a non-space and a closing marker exists later in
+    /// the line, and only closes after a non-space - so "5 * 3" or a lone "**" stays literal text. Styles still
+    /// open at the end of the line simply end there.
+    /// </remarks>
     internal static List<Run> ParseInline(string s)
     {
         var runs = new List<Run>();
@@ -85,13 +105,16 @@ public static class Markup
                 else { sb.Append(c); i++; }
                 continue;
             }
+            // a backtick opens code only if a closing one follows; otherwise it is a literal character
             if (c == '`' && s.IndexOf('`', i + 1) > i)
             {
                 Flush(); style |= Style.Code; i++; continue;
             }
+            // "**" must be tried before "*", otherwise bold would be read as two italic markers
             if (TryToggle("**", Style.Bold) || TryToggle("__", Style.Underline) || TryToggle("~~", Style.Strike)
                 || TryToggle("*", Style.Italic))
                 continue;
+            // [color] opens a color, [/color] or [/] closes the innermost one; unknown [tags] stay literal text
             if (c == '[')
             {
                 int close = s.IndexOf(']', i);
@@ -109,6 +132,7 @@ public static class Markup
             sb.Append(c); i++;
             continue;
 
+            // Opens or closes the style for marker at position i; true if the marker was consumed.
             bool TryToggle(string marker, Style flag)
             {
                 if (string.CompareOrdinal(s, i, marker, 0, marker.Length) != 0) return false;
@@ -129,6 +153,8 @@ public static class Markup
     }
 
     /// <summary>Text without formatting characters, e.g. for tray balloons and lists.</summary>
+    /// <param name="text">The message text.</param>
+    /// <param name="format">"markup" or "plain" (plain text is returned with normalized line breaks only).</param>
     public static string ToPlain(string text, string format = "markup")
     {
         if (format == "plain") return Normalize(text);
@@ -144,8 +170,17 @@ public static class Markup
     }
 
     /// <summary>RTF document for a RichTextBox.</summary>
+    /// <remarks>
+    /// Generated RTF (instead of setting styles through the RichTextBox API) is fast and keeps the text untrusted-safe:
+    /// every run goes through <see cref="Escape"/>, so message text cannot inject RTF control words. Font 0 is
+    /// Segoe UI, font 1 Consolas (code); color 1..n are <see cref="ColorNames"/>.
+    /// </remarks>
+    /// <param name="text">The message text.</param>
+    /// <param name="format">"markup" or "plain".</param>
+    /// <param name="fontSize">Base font size in points; headings are larger.</param>
     public static string ToRtf(string text, string format = "markup", float fontSize = 10f)
     {
+        // RTF font sizes are in half points
         int fs = (int)Math.Round(fontSize * 2);
         var rtf = new StringBuilder();
         rtf.Append(@"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Segoe UI;}{\f1\fmodern\fcharset0 Consolas;}}");
@@ -189,6 +224,11 @@ public static class Markup
         return rtf.ToString();
     }
 
+    /// <summary>
+    /// Appends text to RTF: escapes \ { }, turns tabs into \tab, drops control characters and writes every non-ASCII
+    /// UTF-16 unit as \uN? (signed 16-bit as RTF requires; "?" is the fallback for readers without Unicode, \uc1).
+    /// Surrogate pairs become two \u escapes, which RichTextBox combines again.
+    /// </summary>
     private static void Escape(StringBuilder rtf, string s)
     {
         foreach (char c in s)

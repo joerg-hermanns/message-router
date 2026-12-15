@@ -1,3 +1,10 @@
+// UpdateStore.cs - the client self-update offered by the server.
+//
+// Flow: the admin puts MessageRouter.exe + MessageRouter.exe.sig into the update folder (CLI "client-update set",
+// web admin, or by copying). Every StatusMsg to an approved client carries version, hash, size and signature of the
+// offer; a client with an older version downloads it chunk by chunk (updateGet), checks hash and release signature
+// and replaces itself.
+
 using MessageRouter.Shared;
 
 namespace MessageRouter.Server;
@@ -10,22 +17,37 @@ namespace MessageRouter.Server;
 /// </summary>
 public sealed class UpdateStore
 {
+    /// <summary>Name of the client EXE in the update folder.</summary>
     public const string FileName = "MessageRouter.exe";
+    /// <summary>A file must be unchanged this long before it is offered (copy in progress otherwise).</summary>
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(10);
     private readonly string _dir;
     private readonly ILog _log;
     private readonly object _lock = new();
+    /// <summary>Write time and size of the EXE and write time of the .sig that were last evaluated; unchanged = nothing to do.</summary>
     private (DateTime Stamp, long Size, DateTime SigStamp) _seen = (DateTime.MinValue, -1, DateTime.MinValue);
+    /// <summary>Environment.TickCount64 of the last folder check (0 = check at the next access).</summary>
     private long _checkedAt;
     private Offer? _offer;
     private string? _problem;
 
+    /// <summary>A client update ready to be offered.</summary>
+    /// <param name="Version">File version of the EXE.</param>
+    /// <param name="Hash">SHA-256 of the file (as computed by UpdateSignature.Hash); identifies the offer in updateGet.</param>
+    /// <param name="Data">The whole file, kept in memory for the chunked download.</param>
+    /// <param name="Signature">Content of the .sig file (release signature), passed to the clients.</param>
+    /// <param name="KeyId">Id of the release key that signed it.</param>
     public sealed record Offer(string Version, string Hash, byte[] Data, string Signature, string KeyId);
 
+    /// <param name="dir">Update folder.</param>
+    /// <param name="log">Log for "offered" / "not offered" messages.</param>
     public UpdateStore(string dir, ILog log) { _dir = dir; _log = log; }
 
+    /// <summary>The update folder.</summary>
     public string Dir => _dir;
+    /// <summary>Full path of MessageRouter.exe in the update folder.</summary>
     public string FilePath => Path.Combine(_dir, FileName);
+    /// <summary>Full path of the signature file next to it.</summary>
     public string SignaturePath => FilePath + UpdateSignature.Extension;
 
     /// <summary>The offered update, or null (no file, not a client EXE, still being copied).</summary>
@@ -35,6 +57,10 @@ public sealed class UpdateStore
     public string? Problem { get { Refresh(); lock (_lock) return _problem; } }
 
     /// <summary>Version of a client EXE, or null if the file is no Message Router client.</summary>
+    /// <remarks>
+    /// Recognised by the OriginalFilename in the version resource (<see cref="Protocol.ClientOriginalFilename"/>),
+    /// so the server EXE or mrsend.exe renamed to MessageRouter.exe is not offered by mistake.
+    /// </remarks>
     public static (string? Version, string? OriginalFilename) Check(string path)
     {
         var (version, original) = AppInfo.ReadExe(path);
@@ -45,6 +71,13 @@ public sealed class UpdateStore
     /// Puts a client EXE and its signature (source + ".sig") into the update folder (both checked; replaced in one step,
     /// so it is never offered half copied).
     /// </summary>
+    /// <returns>The version of the new update.</returns>
+    /// <exception cref="ArgumentException">Not a client EXE, signature missing or invalid.</exception>
+    /// <remarks>
+    /// The files are copied to .tmp names, back-dated past <see cref="SettleTime"/> and then renamed into place,
+    /// so the new offer is picked up at once instead of after the settle time. The signature is moved first so
+    /// the EXE never appears without its matching signature.
+    /// </remarks>
     public string Set(string source)
     {
         var (version, original) = Check(source);
@@ -65,10 +98,12 @@ public sealed class UpdateStore
         File.SetLastWriteTimeUtc(sigTmp, old);
         File.Move(sigTmp, SignaturePath, overwrite: true);
         File.Move(tmp, FilePath, overwrite: true);
+        // force a re-check at the next access (skips the 2 s throttle)
         lock (_lock) _checkedAt = 0;
         return version;
     }
 
+    /// <summary>Removes the update (EXE and signature); clients are no longer updated.</summary>
     public void Clear()
     {
         if (File.Exists(FilePath)) File.Delete(FilePath);
@@ -76,6 +111,11 @@ public sealed class UpdateStore
         lock (_lock) _checkedAt = 0;
     }
 
+    /// <summary>
+    /// Re-evaluates the update folder when the EXE or the signature changed: reads the file, checks that it is
+    /// a client EXE with a version and that the signature is a valid release signature, then offers it - or
+    /// records the <see cref="Problem"/> and offers nothing.
+    /// </summary>
     private void Refresh()
     {
         lock (_lock)
@@ -97,6 +137,7 @@ public sealed class UpdateStore
             if (seen == _seen) return;
             if (DateTime.UtcNow - fi.LastWriteTimeUtc < SettleTime) return;          // still being copied - look again later
             if (sfi.Exists && DateTime.UtcNow - sfi.LastWriteTimeUtc < SettleTime) return;
+            // from here on this state counts as evaluated - a bad file is reported once, not every 2 seconds
             _seen = seen;
             _offer = null;
             try
@@ -130,6 +171,7 @@ public sealed class UpdateStore
                 _problem = null;
                 _log.Info($"Client update offered: version {version} ({data.Length / 1024.0 / 1024:0.0} MB, SHA-256 {hash[..16]}..., signed with release key {keyId}) from {fi.FullName}");
             }
+            // read error (locked, still copying): forget the evaluated state so it is tried again
             catch (IOException ex) { _problem = $"{FileName} could not be read: {ex.Message}"; _seen = (DateTime.MinValue, -1, DateTime.MinValue); }
         }
     }

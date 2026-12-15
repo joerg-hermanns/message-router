@@ -1,7 +1,29 @@
 'use strict';
-// Message Router web admin – plain JavaScript, no external files. All text goes through textContent (no innerHTML).
+// Message Router web admin - plain JavaScript, no external files. All text goes through textContent (no innerHTML).
+//
+// Architecture (single page app, no framework, no build step; served as an embedded resource by WebAdmin.cs):
+//   - h(tag, attrs, ...children) creates DOM elements; every page is built from h() calls. Text is always added
+//     as text nodes, so server data can never inject markup (and the strict CSP forbids inline script anyway).
+//   - api(method, path, body) is the only way to talk to the server (JSON API under /api, see WebAdmin.cs).
+//     It adds the anti-CSRF header X-MessageRouter and turns error responses into exceptions.
+//   - pages: one async function per page, keyed by the URL hash (#overview, #registrations, ...). A page
+//     function loads its data, builds its DOM and calls render() to replace the content of <main>.
+//   - route() runs on every hash change: highlights the nav link, resets the leave guard, calls the page.
+//   - guarded(fn, button) runs an action, disables the button meanwhile and shows errors as a toast.
+//   - Pages with editable lists keep a local copy, a "dirty" flag and set leaveGuard, so leaving the page or
+//     closing the tab asks before unsaved changes are lost.
+//   - Small UI state (filters, checkboxes) is kept in sessionStorage so it survives page switches and reloads.
+// Windows logon is done by the browser (Negotiate) before this script is even loaded.
 
 // ------------------------------------------------------------------------------------------------ helpers
+/**
+ * Creates a DOM element.
+ * @param {string} tag element name
+ * @param {object} [attrs] attributes; "onX" keys add event listeners, "class" / "value" / "checked" set the
+ *   property; null, undefined and false are skipped (handy for optional attributes), true sets an empty attribute
+ * @param {...*} children nodes or values (become text nodes); arrays are flattened, null / undefined / false skipped
+ * @returns {HTMLElement}
+ */
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -19,7 +41,17 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+/**
+ * Calls the server API.
+ * @param {string} method HTTP method
+ * @param {string} path path below /api, with query string
+ * @param {*} [body] sent as JSON; a Blob / File is sent as is (alarm sound upload)
+ * @param {object} [headers] extra request headers
+ * @returns {Promise<*>} the parsed JSON (or text) response
+ * @throws {Error} with the server's { error } text, the plain text body, or "HTTP nnn"
+ */
 async function api(method, path, body, headers) {
+  // X-MessageRouter: the server refuses changing requests without it (anti-CSRF, see WebAdmin.Gate)
   const opt = { method, headers: { 'X-MessageRouter': '1', ...(headers || {}) }, credentials: 'same-origin' };
   if (body instanceof Blob) opt.body = body;
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
@@ -31,6 +63,11 @@ async function api(method, path, body, headers) {
 }
 
 let toastTimer;
+/**
+ * Shows a short message at the bottom right; a new toast replaces the previous one.
+ * @param {string} msg text
+ * @param {boolean} [error] red and shown longer (8 s instead of 3.5 s)
+ */
 function toast(msg, error) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -41,11 +78,13 @@ function toast(msg, error) {
 }
 
 const pad = n => String(n).padStart(2, '0');
+/** Unix time in ms -> "yyyy-MM-dd HH:mm:ss" in the browser's time zone; a dash for 0 / null. */
 function fmt(ms) {
   if (!ms) return '–';
   const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+/** Unix time in ms -> "12 s ago", "5 min ago", "3 h ago", "2 d ago"; a dash for 0 / null. */
 function ago(ms) {
   if (!ms) return '–';
   const s = Math.round((Date.now() - ms) / 1000);
@@ -54,37 +93,60 @@ function ago(ms) {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} d ago`;
 }
+/** Coloured status pill; cls is a CSS class of app.css (.st.pending, .st.approved, ...), text defaults to cls. */
 const st = (cls, text) => h('span', { class: 'st ' + cls }, text || cls);
+/** Severity badge (LOW, MEDIUM, HIGH, CRITICAL - also the CSS class). */
 const sev = s => h('span', { class: 'sev ' + s }, s);
+/**
+ * Table in a horizontally scrolling wrapper.
+ * @param {Array} heads column headings
+ * @param {HTMLElement|Array} rows a ready tbody element (kept, so the caller can refill it later) or an array of tr elements
+ */
 const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), rows instanceof Node && rows.tagName === 'TBODY' ? rows : h('tbody', {}, rows)));
 const main = () => document.getElementById('main');
+/** Replaces the page content (main) with the given nodes; null / undefined / false entries are skipped. */
 function render(...nodes) { main().replaceChildren(...nodes.flat(Infinity).filter(n => n !== null && n !== undefined && n !== false)); }
+/**
+ * Runs a (usually async) action and shows a failure as a red toast instead of an unhandled rejection.
+ * @param {Function} fn the action
+ * @param {HTMLButtonElement} [button] disabled while the action runs (prevents double clicks)
+ */
 async function guarded(fn, button) {
   if (button) button.disabled = true;
   try { await fn(); } catch (e) { toast(e.message, true); } finally { if (button) button.disabled = false; }
 }
 
 // ------------------------------------------------------------------------------------------------ routing
-let me = null;
+let me = null;           // GET /api/me: logged-on user and server facts, loaded once at start
 let leaveGuard = null;   // returns true when the current page has unsaved changes
-const pages = {};
+const pages = {};        // page name (URL hash without #) -> async page function
 
+/**
+ * Shows the page named by the URL hash ("#groups" -> pages.groups; unknown or empty -> overview).
+ * Also used as "reload the current page" after a save. Errors of the page function replace the page content.
+ */
 async function route() {
+  // "#page/extra" -> "page"
   const page = (location.hash || '#overview').slice(1).split('/')[0];
   const fn = pages[page] || pages.overview;
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  // the new page sets its own guard if it has editable state
   leaveGuard = null;
   try { await fn(); } catch (e) { render(h('div', { class: 'notice bad' }, e.message)); }
   refreshBadge();
 }
 
 window.addEventListener('hashchange', route);
+// leave guard: closing / reloading the tab shows the browser's own "leave site?" prompt ...
 window.addEventListener('beforeunload', e => { if (leaveGuard && leaveGuard()) { e.preventDefault(); e.returnValue = ''; } });
+// ... and a click on a nav link asks first; preventDefault keeps the hash, so route() does not run.
+// (Links inside the page and the browser's back button are not guarded.)
 document.addEventListener('click', e => {
   const a = e.target.closest('#nav a');
   if (a && leaveGuard && leaveGuard() && !confirm('Discard unsaved changes?')) e.preventDefault();
 });
 
+/** Updates the red counter of waiting registrations next to "Approvals" in the navigation (after every page change). */
 async function refreshBadge() {
   try {
     const regs = await api('GET', '/registrations?status=pending');
@@ -95,9 +157,11 @@ async function refreshBadge() {
 }
 
 // ------------------------------------------------------------------------------------------------ overview
+/** Overview: counter cards (each links to its page), warnings (groups.json error, access list off) and server facts. */
 pages.overview = async () => {
   const o = await api('GET', '/overview');
   const s = me.server;
+  // card(value, label, link, highlight)
   const card = (v, l, href, alert) => h('a', { class: 'card' + (alert ? ' alert' : ''), href: href || null }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l));
   render(
     h('h1', {}, 'Overview'),
@@ -122,6 +186,10 @@ pages.overview = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ registrations
+/**
+ * Approvals: registered client / sender keys with approve, reject and delete. The status filter reloads from
+ * the server; the text filter only filters the loaded list in the browser.
+ */
 pages.registrations = async () => {
   const status = sessionStorage.getItem('regFilter') || 'pending';
   const filter = h('select', { onchange: e => { sessionStorage.setItem('regFilter', e.target.value); route(); } },
@@ -129,12 +197,14 @@ pages.registrations = async () => {
   const search = h('input', { type: 'search', placeholder: 'Filter (name, computer, ID) …', value: sessionStorage.getItem('regSearch') || '' });
   const regs = await api('GET', '/registrations?status=' + status);
   const body = h('tbody');
+  // (re)fills the table from regs with the text filter applied; runs on every keystroke
   const fill = () => {
     const q = search.value.trim().toLowerCase();
     sessionStorage.setItem('regSearch', search.value);
     body.replaceChildren(...regs
       .filter(r => !q || [r.identity, r.machine, r.osUser, r.shortId, r.lastAddress].join(' ').toLowerCase().includes(q))
       .map(r => {
+        // act(): small row button; decide(a): handler for approve / reject that reloads the page afterwards
         const act = (label, cls, fn) => h('button', { class: 'mini ' + cls, onclick: e => guarded(fn, e.target) }, label);
         const decide = a => async () => { await api('POST', `/registrations/${r.keyId}/${a}`); toast(`${r.identity}: ${a === 'approve' ? 'approved' : 'rejected'}`); route(); };
         return h('tr', {},
@@ -164,6 +234,7 @@ pages.registrations = async () => {
     h('div', { class: 'toolbar' }, filter, search, h('span', { class: 'grow' }),
       status === 'pending' && pendingCount > 1 ? h('button', { class: 'ok', onclick: e => guarded(async () => {
         if (!confirm(`Approve all ${pendingCount} waiting registrations?`)) return;
+        // one request per registration, one after the other (there is no bulk endpoint)
         for (const r of regs.filter(x => x.status === 'pending')) await api('POST', `/registrations/${r.keyId}/approve`);
         toast('all approved'); route();
       }, e.target) }, 'Approve all') : null,
@@ -173,7 +244,11 @@ pages.registrations = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ online
-let onlineTimer;
+let onlineTimer;   // auto refresh interval of the online page (module level, so a new visit can stop the old one)
+/**
+ * Clients online: running client instances with address, version and last report; optionally offline ones too,
+ * and an optional auto refresh every 5 seconds.
+ */
 pages.online = async () => {
   const all = sessionStorage.getItem('sesAll') === '1';
   const auto = h('input', { type: 'checkbox', checked: sessionStorage.getItem('sesAuto') === '1',
@@ -182,7 +257,8 @@ pages.online = async () => {
   const body = h('tbody', {});
   // the address the client talks from (IP:port as the server sees it); the addresses the client reports
   // for itself only on hover over the (i), or with a click on it
-  // an IPv6 address may break once, after the colon nearest its middle – only when the column is too narrow
+  // an IPv6 address may break once, after the colon nearest its middle - only when the column is too narrow
+  // (returns [first half, <wbr>, second half]; an IPv4 address is returned unchanged)
   const splitMid = a => {
     if ((a.match(/:/g) || []).length < 2) return [a];
     let best = -1;
@@ -191,6 +267,7 @@ pages.online = async () => {
     return [a.slice(0, best + 1), h('wbr'), a.slice(best + 1)];
   };
   const openAddr = new Set();   // lists opened with (i) stay open across refreshes
+  // shown: the observed address (as the server sees it, NAT included), else the client's first own address
   const addrCell = s => {
     const own = s.addresses || [];
     const shown = s.observed || (own.length ? `${own[0]}:${s.port}` : '–');
@@ -200,6 +277,7 @@ pages.online = async () => {
       onclick: () => { list.hidden = !list.hidden; if (list.hidden) openAddr.delete(s.instanceId); else openAddr.add(s.instanceId); } }, 'i');
     return h('td', { class: 'mono small' }, h('span', { class: 'nowrap' }, shown, ' ', info), list);
   };
+  // reloads only the table body, so the toolbar (checkboxes) keeps its state during auto refresh
   const load = async () => {
     const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
     count.textContent = `${list.length} client(s)`;
@@ -212,6 +290,8 @@ pages.online = async () => {
       h('td', { class: 'nowrap' }, ago(s.lastSeen))))
       : [h('tr', {}, h('td', { colspan: all ? 7 : 6, class: 'muted' }, all ? 'no clients' : 'no clients online'))]));
   };
+  // auto refresh: one interval at a time (the old one is stopped on every visit). It stops itself once another
+  // page is shown, and skips ticks while the box is unchecked or the browser tab is hidden.
   clearInterval(onlineTimer);
   onlineTimer = setInterval(() => {
     if (location.hash !== '#online') clearInterval(onlineTimer);
@@ -228,9 +308,11 @@ pages.online = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ messages
+// display texts for the recipient states and the reasons a pop-up was closed on one client
 const stateLabel = { pending: 'open', received: 'received', confirmed: 'confirmed', timeout: 'timeout', expired: 'not delivered' };
 const reasonLabel = { confirmed: 'confirmed', timeout: 'timeout', dismissed: 'confirmed elsewhere' };
 
+/** Messages: the newest 300 messages (optionally only those to one user); a click on a row shows its details below. */
 pages.messages = async () => {
   const user = h('input', { type: 'search', placeholder: 'only messages to user (UPN) …', value: sessionStorage.getItem('msgUser') || '' });
   const detail = h('div', { class: 'detail' });
@@ -261,6 +343,11 @@ pages.messages = async () => {
   await load();
 };
 
+/**
+ * Shows one message with its text and the delivery state per recipient and per client.
+ * @param {string} id message id
+ * @param {HTMLElement} target container that receives the detail panel (scrolled into view)
+ */
 async function showMessage(id, target) {
   const m = await api('GET', '/messages/' + encodeURIComponent(id));
   target.replaceChildren(h('div', { class: 'panel' },
@@ -279,6 +366,7 @@ async function showMessage(id, target) {
 }
 
 // ------------------------------------------------------------------------------------------------ send
+/** Send message: form for a message from the web admin; "To" suggests @groups and known UPNs (datalist). */
 pages.send = async () => {
   const g = await api('GET', '/groups');
   const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name })), g.known.map(u => h('option', { value: u })));
@@ -299,6 +387,7 @@ pages.send = async () => {
       h('div', {}, h('a', { href: '#messages' }, 'Show in messages'))));
     toast('sent');
   }, e.target) }, 'Send');
+  // form row: bold label, input, optional hint below
   const field = (label, el, hint) => h('label', { class: 'field' }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
   render(h('h1', {}, 'Send message'), options,
     h('div', { class: 'panel' },
@@ -311,8 +400,13 @@ pages.send = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ groups
+/**
+ * Groups: edit groups.json as cards (name, member chips, add field). All edits stay local until "Save", which
+ * sends the complete list; the leave guard protects unsaved edits.
+ */
 pages.groups = async () => {
   const data = await api('GET', '/groups');
+  // local working copy; orig = the saved name, so the server's "resolves to" is only shown for unrenamed groups
   let groups = data.groups.map(g => ({ name: g.name, members: [...g.members], resolved: g.resolved, orig: g.name }));
   let dirty = false;
   leaveGuard = () => dirty;
@@ -321,13 +415,16 @@ pages.groups = async () => {
   const list = h('div');
   const datalist = h('datalist', { id: 'members' });
 
+  // suggestions for the add fields: the current (also unsaved) group names and all known UPNs
   const fillDatalist = () => datalist.replaceChildren(
     ...groups.filter(g => g.name).map(g => h('option', { value: '@' + g.name })), ...data.known.map(u => h('option', { value: u })));
 
+  // rebuilds all cards from the working copy; called after every structural change
   const draw = () => {
     fillDatalist();
     list.replaceChildren(...groups.map((g, i) => {
       const add = h('input', { type: 'text', list: 'members', placeholder: 'user@domain, *@domain or @group', autocomplete: 'off' });
+      // several members at once: separated by comma, semicolon or white space; duplicates (any case) are skipped
       const addMember = () => {
         const vals = add.value.split(/[,;\s]+/).map(v => v.trim()).filter(Boolean);
         if (!vals.length) return;
@@ -337,6 +434,7 @@ pages.groups = async () => {
       add.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMember(); } });
       return h('div', { class: 'group-card' },
         h('div', { class: 'head' }, h('b', {}, '@'),
+          // renaming does not redraw (the input would lose focus), it only refreshes the suggestions
           h('input', { type: 'text', value: g.name, placeholder: 'group name', oninput: e => { g.name = e.target.value.trim(); setDirty(); fillDatalist(); } }),
           h('span', { class: 'muted' }, `${g.members.length} member(s)`),
           h('span', { class: 'grow', style: null }),
@@ -370,8 +468,13 @@ pages.groups = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ client sending
+/**
+ * Client sending: rules of client-send.json (who may send from the tray client, to which groups), edited like
+ * the groups page, plus a "Check a user" box that asks the server about the saved rules.
+ */
 pages.sendrights = async () => {
   const data = await api('GET', '/sendrights');
+  // saved: false once a rule's "who" changed - its server-resolved sender list is then hidden as outdated
   let rules = data.rules.map(r => ({ who: [...r.who], groups: [...r.groups], senders: r.senders, saved: true }));
   let dirty = false;
   leaveGuard = () => dirty;
@@ -380,6 +483,7 @@ pages.sendrights = async () => {
   const list = h('div');
   const whoList = h('datalist', { id: 'who' }, ...data.groups.map(g => h('option', { value: '@' + g })), ...data.known.map(u => h('option', { value: u })));
 
+  // removable chips for the values of arr; cls(v) true -> group colour; prefix is put before each value
   const chips = (arr, cls, prefix) => h('div', { class: 'chips' }, arr.length
     ? arr.map((v, j) => h('span', { class: 'chip' + (cls(v) ? ' group' : '') }, prefix + v,
         h('button', { title: 'remove', onclick: () => { arr.splice(j, 1); setDirty(); draw(); } }, '×')))
@@ -393,6 +497,7 @@ pages.sendrights = async () => {
       r.saved = false; setDirty(); draw();
     };
     who.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWho(); } });
+    // the select offers only the groups not yet in this rule
     const free = data.groups.filter(g => !r.groups.some(x => x.toLowerCase() === g.toLowerCase()));
     const grp = h('select', {}, h('option', { value: '' }, free.length ? 'add a group …' : 'all groups added'), ...free.map(g => h('option', { value: g }, '@' + g)));
     grp.addEventListener('change', () => { if (grp.value) { r.groups.push(grp.value); setDirty(); draw(); } });
@@ -441,6 +546,11 @@ pages.sendrights = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ access list
+/**
+ * Access list: edit access.txt (IP addresses, networks, DNS names) with notes. DNS entries show what they
+ * resolve to (from the server; cleared locally once the value is edited). The server refuses a list that
+ * would lock out the caller's own address.
+ */
 pages.access = async () => {
   const a = await api('GET', '/access');
   let entries = a.entries.map(e => ({ value: e.value, note: e.note, dns: e.dns, ips: e.ips, error: e.error }));
@@ -457,6 +567,7 @@ pages.access = async () => {
     h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
     : [h('tr', {}, h('td', { colspan: 4, class: 'muted' }, 'no entries – no restriction'))]));
   const add = (value, note) => { entries.push({ value, note: note || '', dns: false }); setDirty(); draw(); };
+  // empty rows are dropped on save
   render(h('h1', {}, 'Access list'),
     h('p', { class: 'muted' }, 'The web admin may only be used from these computers: IP addresses, networks (CIDR, e.g. 192.168.10.0/24) or DNS names ',
       '(resolved every minute, so dynamic addresses work). Everybody else gets "access denied" before logging on. ',
@@ -478,8 +589,13 @@ pages.access = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ admins
+// display texts for the account types of WebAdmin.LookupSid
 const typeLabel = { user: 'user', group: 'group', computer: 'computer', other: 'account', unknown: 'unknown' };
 
+/**
+ * Admins: edit web.admins (Windows accounts / groups allowed to use the web admin), with AD search while typing
+ * and quick-add buttons for the own account and groups. Save is disabled while no entry includes the caller.
+ */
 pages.admins = async () => {
   const data = await api('GET', '/admins');
   let entries = data.entries.slice();
@@ -496,10 +612,13 @@ pages.admins = async () => {
       h('td', {}, e.you ? st('approved', 'includes you') : ''),
       h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
       : [h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'no entries'))]));
+    // self lock-out protection in the UI (the server checks the same again); save and lockHint are
+    // declared further down - fine, draw() first runs after they exist
     save.disabled = !entries.some(e => e.you);
     lockHint.hidden = entries.some(e => e.you);
   };
 
+  // adds an entry after the server resolved it (unknown names fail with a toast)
   const add = async (name) => {
     name = (name || '').trim();
     if (!name) return;
@@ -515,6 +634,7 @@ pages.admins = async () => {
   const list = h('datalist', { id: 'ad-accounts' });
   const input = h('input', { type: 'text', list: 'ad-accounts', size: 40, autocomplete: 'off', placeholder: 'DOMAIN\\group, DOMAIN\\user or SID – type to search AD' });
   const result = h('div', { class: 'small muted' });
+  // debounce: search 350 ms after the last keystroke, and not again for the same text
   let timer, lastQ = '';
   input.addEventListener('input', () => {
     clearTimeout(timer);
@@ -562,6 +682,11 @@ pages.admins = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ settings
+/**
+ * Settings: several independent panels, each with its own Save - inactive clients, support mail account,
+ * daily report (reportPanel), client update status, alarm sound, and server.json as text with
+ * "Save" / "Save and restart". Only the server.json editor sets the leave guard.
+ */
 pages.settings = async () => {
   const cfg = await api('GET', '/config');
   const snd = await api('GET', '/sound');
@@ -570,17 +695,20 @@ pages.settings = async () => {
   let dirty = false;
   leaveGuard = () => dirty;
   text.addEventListener('input', () => { dirty = true; });
+  // saveCfg(apply) returns the click handler; apply = restart the server after saving
   const saveCfg = apply => async e => guarded(async () => {
     if (apply && !confirm('Save and restart the server now? Clients reconnect by themselves within a few seconds.')) return;
     const r = await api('PUT', '/config', { text: text.value, apply });
     dirty = false;
     if (!r.restarting) { toast('Saved – applies at the next restart'); return; }
     toast('Saved – the server restarts …');
+    // a new web port: this page cannot reach the server any more - offer a link to the new address
     if (r.webPort !== me.server.webPort) {
       render(h('div', { class: 'notice info' }, 'The web admin moves to port ' + r.webPort + ': ',
         h('a', { href: `https://${location.hostname}:${r.webPort}/` }, `https://${location.hostname}:${r.webPort}/`)));
       return;
     }
+    // give the restart a few seconds, then reload server facts (version may have changed) and the page
     setTimeout(async () => { try { me = await api('GET', '/me'); } catch { /* still restarting */ } route(); }, 4000);
   }, e.target);
 
@@ -588,6 +716,7 @@ pages.settings = async () => {
   const upload = h('button', { onclick: e => guarded(async () => {
     const f = file.files[0];
     if (!f) { toast('Choose a .wav or .mp3 file first', true); return; }
+    // raw file as body; the name travels URL-encoded in a header (header values must be ASCII)
     await api('PUT', '/sound', f, { 'X-File-Name': encodeURIComponent(f.name) });
     toast('Alarm sound saved – clients load it at their next start'); route();
   }, e.target) }, 'Upload');
@@ -597,6 +726,7 @@ pages.settings = async () => {
   const upd = await api('GET', '/update');
   const days = h('input', { type: 'number', min: 0, max: 3650, value: ina.days, style: 'width:6em' });
   const preview = h('div', { class: 'small' });
+  // lists the clients that saving would delete now; debounced 400 ms while typing the number of days
   const showPreview = async () => {
     const d = parseInt(days.value, 10);
     if (!(d > 0)) { preview.replaceChildren(h('span', { class: 'muted' }, 'Clients are never deleted automatically.')); return; }
@@ -607,11 +737,13 @@ pages.settings = async () => {
             [c.identity, c.machine, h('span', { class: 'mono' }, c.shortId), c.status, fmt(c.lastSeen)].map(x => h('td', {}, x))))))
       : h('span', { class: 'muted' }, `No client is without contact for more than ${d} days.`));
   };
+  // first preview after render() has put the panel on the page (not awaited, so the page shows at once)
   setTimeout(() => guarded(showPreview), 0);
   let t;
   days.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => guarded(showPreview), 400); });
   const saveDays = h('button', { class: 'primary', onclick: e => guarded(async () => {
     const d = parseInt(days.value, 10);
+    // an empty / invalid field is sent as -1 so the server answers with its range error
     const r = await api('PUT', '/settings/inactive', { days: isNaN(d) ? -1 : d });
     toast(`Saved – applies immediately` + (r.deleted ? `, ${r.deleted} client(s) deleted` : ''));
     route();
@@ -628,12 +760,14 @@ pages.settings = async () => {
     h('option', { value: 'ssl' }, 'SSL/TLS from the start (usually port 465)'),
     h('option', { value: 'none' }, 'none – unencrypted (port 25)'));
   mSec.value = sm.security;
+  // switching the security also switches the port - but only while the port is still one of the defaults
   mSec.addEventListener('change', () => { if (Object.values(defPort).includes(parseInt(mPort.value, 10))) mPort.value = defPort[mSec.value]; });
   const mUser = h('input', { value: sm.user, autocomplete: 'off', placeholder: 'empty = no login', style: 'width:100%;box-sizing:border-box' });
   const mPass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: sm.hasPassword ? 'saved – empty = keep it' : '', style: 'width:100%;box-sizing:border-box' });
   const mFrom = h('input', { value: sm.from, placeholder: 'messagerouter@example.com', style: 'width:100%;box-sizing:border-box' });
   const mTo = h('input', { value: sm.to, placeholder: 'support@example.com, second@example.com', style: 'width:100%;box-sizing:border-box' });
   const mResult = h('div', {});
+  // body for save and test; an empty password field means "keep the saved password" on the server
   const mailBody = () => ({ host: mHost.value, port: parseInt(mPort.value, 10) || 0, security: mSec.value,
     user: mUser.value, password: mPass.value, from: mFrom.value, to: mTo.value });
   const mField = (label, el, hint, wide) => h('label', { class: 'field', style: wide ? 'max-width:660px;flex:2' : null }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
@@ -718,7 +852,11 @@ pages.settings = async () => {
       }, e.target) }, 'Restart server')));
 };
 
-// daily statistics mail: settings, preview, send now
+/**
+ * Daily statistics mail: settings, preview, send now.
+ * @param {object} rp GET /api/settings/report: { enabled, time, to, mailConfigured, defaultTo, lastSent, lastAttempt, lastError }
+ * @returns {HTMLElement} the panel for the Settings page
+ */
 function reportPanel(rp) {
   const enabled = h('input', { type: 'checkbox', checked: rp.enabled });
   const time = h('input', { type: 'time', value: rp.time, style: 'width:8em' });
@@ -741,6 +879,7 @@ function reportPanel(rp) {
       out.replaceChildren(h('div', { class: 'notice info' }, `Sent: ${r.subject}`));
     } catch (err) { out.replaceChildren(h('div', { class: 'notice bad' }, 'Not sent: ' + err.message)); }
   }, e.target) }, 'Send report now');
+  // lastSent / lastAttempt come as ISO strings (server local time, DateTime without offset), hence Date.parse
   const state = rp.lastError
     ? h('div', { class: 'notice bad', style: 'margin-top:10px' }, `Last attempt ${fmt(Date.parse(rp.lastAttempt))} failed: ${rp.lastError} – tried again every 30 minutes.`)
     : rp.lastSent ? h('div', { class: 'small muted', style: 'margin-top:6px' }, `Last report sent for the period up to ${fmt(Date.parse(rp.lastSent))}.`) : null;
@@ -759,20 +898,24 @@ function reportPanel(rp) {
 }
 
 // ------------------------------------------------------------------------------------------------ log
-let logTimer;
+let logTimer;   // auto refresh interval of the log page (see the online page for the pattern)
+/** Log: the tail of server.log, coloured by level, with optional auto refresh every 3 seconds. */
 pages.log = async () => {
   const lines = h('select', {}, [200, 500, 1000, 3000].map(n => h('option', { value: n }, `${n} lines`)));
   const auto = h('input', { type: 'checkbox' });
   const pre = h('pre', { class: 'log' });
   const load = async () => {
     const r = await api('GET', '/log?lines=' + lines.value);
+    // follow the end only when the user was already at the end (do not jump while reading older lines)
     const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
     pre.replaceChildren(...r.lines.map(l => {
+      // third word of "date time LEVEL text" = CSS class (pre.log .ERROR / .WARN / .DEBUG in app.css)
       const lvl = (l.match(/^\S+ \S+ (\w+)/) || [])[1] || '';
       return h('div', { class: lvl === 'WARNING' ? 'WARN' : lvl }, l);
     }));
     if (atEnd) pre.scrollTop = pre.scrollHeight;
   };
+  // stops itself once another page is shown
   clearInterval(logTimer);
   logTimer = setInterval(() => { if (location.hash !== '#log') clearInterval(logTimer); else if (auto.checked) guarded(load); }, 3000);
   lines.addEventListener('change', () => guarded(load));
@@ -784,6 +927,7 @@ pages.log = async () => {
 };
 
 // ------------------------------------------------------------------------------------------------ start
+// load the user / server facts once (header line, version, used by some pages), then show the first page
 (async () => {
   try {
     me = await api('GET', '/me');

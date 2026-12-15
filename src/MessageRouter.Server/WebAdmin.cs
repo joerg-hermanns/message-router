@@ -19,6 +19,22 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MessageRouter.Shared;
 
+// WebAdmin.cs - the HTTPS web admin hosted inside the server process (ASP.NET Core / Kestrel, minimal API).
+// It serves the single-page UI (Web/index.html, app.js, app.css, embedded as resources) and the JSON API
+// under /api that the UI calls. It also creates / loads the TLS certificate for the web admin.
+//
+// Security layers, in the order a request passes them:
+//   1. Gate (middleware): the remote address must be allowed by access.txt (AccessList) - checked before
+//      anything else, even before Windows authentication, so unknown hosts never see a logon prompt.
+//      Gate also sets the security headers (CSP, nosniff, frame denial, no-referrer, no-store, HSTS) and runs
+//      the anti-CSRF check for every non-GET/HEAD request (custom header X-MessageRouter: 1 plus Sec-Fetch-Site).
+//   2. Windows authentication (Negotiate: Kerberos or NTLM) via UseAuthentication.
+//   3. Login (middleware): the authenticated Windows identity must be, or be a member of, one of the
+//      accounts / groups in server.json "web.admins".
+//   4. Audit: every changing API call writes "Web admin USER (IP): what" to server.log (the daily report
+//      reads these lines back, see Report.cs).
+// The UI itself uses only textContent (no innerHTML) and no inline script, so the strict CSP holds.
+
 namespace MessageRouter.Server;
 
 /// <summary>
@@ -26,23 +42,37 @@ namespace MessageRouter.Server;
 /// alarm sound, access list, log. Who may connect: access.txt (IP addresses, networks, DNS names). Who may log on:
 /// Windows authentication (Kerberos / NTLM) and membership in one of the accounts or groups of web.admins.
 /// </summary>
+/// <remarks>
+/// Created and disposed by <see cref="ServerHost"/>. All state that the pages change (groups.json, client-send.json,
+/// access.txt, server.json, the alarm sound, support mail and report settings) lives in the server's data folder;
+/// files are written atomically and the previous version is kept as *.bak.
+/// </remarks>
 internal sealed partial class WebAdmin : IAsyncDisposable
 {
     private readonly ServerHost _h;
     private readonly ServerConfig _cfg;
     private readonly ILog _log;
+    /// <summary>access.txt, watched for changes; decides which remote addresses may connect at all.</summary>
     private readonly AccessList _access;
     private WebApplication? _app;
     private X509Certificate2? _cert;
+    /// <summary>Remote address -&gt; time of the last "refused" log line, so a refused host is logged at most every 10 minutes.</summary>
     private readonly ConcurrentDictionary<string, DateTime> _refusedLogged = new();
+    /// <summary>web.admins entry -&gt; resolved SID (null = unknown name); cleared whenever the admin list changes.</summary>
     private readonly ConcurrentDictionary<string, SecurityIdentifier?> _sidCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Anti-CSRF header that app.js sends with every request (value "1").</summary>
     private const string CsrfHeader = "X-MessageRouter";
+    /// <summary>Extra entropy for DPAPI when the self-signed certificate (PFX) is stored in the data folder.</summary>
     private static readonly byte[] CertEntropy = "MessageRouter web certificate v1"u8.ToArray();
 
+    /// <summary>SHA-256 thumbprint of the certificate in use (shown in the log and on the Overview page).</summary>
     public string? CertificateThumbprint { get; private set; }
-    /// <summary>web.admins – changed by the Admins page without a restart.</summary>
+    /// <summary>web.admins - changed by the Admins page without a restart.</summary>
+    /// <remarks>Volatile: replaced as a whole by <see cref="SetAdmins"/> while requests read it.</remarks>
     private volatile IReadOnlyList<string> _admins;
 
+    /// <summary>Prepares the web admin; creates a default access.txt when there is none. Call <see cref="StartAsync"/> to listen.</summary>
+    /// <param name="host">The server host that owns the database, the UDP server and the configuration.</param>
     public WebAdmin(ServerHost host)
     {
         _h = host;
@@ -53,6 +83,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         _admins = _cfg.WebAdmins;
     }
 
+    /// <summary>
+    /// Loads (or creates) the certificate, builds the Kestrel host with the middleware chain
+    /// Gate -&gt; authentication -&gt; Login -&gt; static files / API, and starts listening on web.listen:web.port.
+    /// </summary>
     public async Task StartAsync()
     {
         _cert = LoadCertificate();
@@ -61,10 +95,12 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         {
             ContentRootPath = AppContext.BaseDirectory, EnvironmentName = Environments.Production, Args = [],
         });
+        // ASP.NET's own logging is off; the web admin logs through the server's ILog only
         b.Logging.ClearProviders();
         b.WebHost.ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
+            // the largest body is the alarm sound upload (PUT /api/sound); a little headroom on top
             k.Limits.MaxRequestBodySize = Protocol.MaxSoundSize + 64 * 1024;
             k.Listen(_cfg.WebListen, _cfg.WebPort, l =>
             {
@@ -74,6 +110,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
         b.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme).AddNegotiate();
         var app = b.Build();
+        // order matters: the access list and CSRF check run before authentication, the admin check after it
         app.Use(Gate);
         app.UseAuthentication();
         app.Use(Login);
@@ -85,6 +122,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                   $"access list {(_access.Active ? "on" : "OFF")}, admins: {DescribeAdmins()}");
     }
 
+    /// <summary>Stops the web host (waits at most 3 seconds for open requests) and releases the access list watcher and the certificate.</summary>
     public async ValueTask DisposeAsync()
     {
         if (_app != null)
@@ -97,9 +135,15 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     // ===================================================================================== middleware
+    /// <summary>The caller's address in plain form (IPv4-mapped IPv6 becomes IPv4, IPv6 scope id removed), as access.txt compares it.</summary>
     private static IPAddress? Remote(HttpContext ctx) => ctx.Connection.RemoteIpAddress is { } ip ? AccessList.Plain(ip) : null;
 
     /// <summary>First: only addresses from access.txt; security headers; CSRF check for changes.</summary>
+    /// <remarks>
+    /// Runs before authentication, so a host that is not in the access list gets a plain 403 and never a
+    /// Negotiate challenge. The Content-Security-Policy allows only same-origin scripts, styles, media and
+    /// data: images, no framing, no &lt;base&gt; and no form posts - app.js renders everything with DOM calls.
+    /// </remarks>
     private async Task Gate(HttpContext ctx, Func<Task> next)
     {
         var ip = Remote(ctx);
@@ -107,6 +151,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         {
             var key = ip?.ToString() ?? "?";
             var now = DateTime.UtcNow;
+            // throttle: a refused host that keeps retrying (browser, scanner) would otherwise flood server.log
             if (!_refusedLogged.TryGetValue(key, out var last) || now - last > TimeSpan.FromMinutes(10))
             {
                 _refusedLogged[key] = now;
@@ -127,8 +172,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
         if (!HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method))
         {
-            // the browser logs on by itself (Kerberos/NTLM) – so other sites must not be able to send changes:
-            // a custom header cannot be set cross-site without CORS, which this server does not allow
+            // the browser logs on by itself (Kerberos/NTLM) - so other sites must not be able to send changes:
+            // a custom header cannot be set cross-site without CORS, which this server does not allow.
+            // Sec-Fetch-Site is checked as a second line where the browser sends it ("none" = typed / bookmarked);
+            // an empty value (older browsers) is accepted because the custom header alone is sufficient.
             var site = ctx.Request.Headers["Sec-Fetch-Site"].ToString();
             if (ctx.Request.Headers[CsrfHeader] != "1" || (site.Length > 0 && site is not ("same-origin" or "none")))
             {
@@ -141,6 +188,11 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     /// <summary>Second: Windows logon and membership in web.admins.</summary>
+    /// <remarks>
+    /// Runs after UseAuthentication. An anonymous request gets the Negotiate challenge (401), which makes the
+    /// browser log on with the Windows account (silently for intranet sites). An authenticated user who is not
+    /// in web.admins gets 403 with a hint how to add the account; the refusal is logged.
+    /// </remarks>
     private async Task Login(HttpContext ctx, Func<Task> next)
     {
         if (ctx.User.Identity is not { IsAuthenticated: true })
@@ -162,12 +214,19 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         await next();
     }
 
+    /// <summary>
+    /// True when the caller's Windows account is one of <paramref name="admins"/> or a member (also nested,
+    /// through the logon token) of one of the groups in it.
+    /// </summary>
+    /// <param name="ctx">The request; its user must be a <see cref="WindowsIdentity"/> (Negotiate logon).</param>
+    /// <param name="admins">web.admins entries: account / group names or SIDs. Also used to test a new list before saving it.</param>
     private bool IsAdmin(HttpContext ctx, IEnumerable<string> admins)
     {
         if (ctx.User.Identity is not WindowsIdentity wi) return false;
         var wp = new WindowsPrincipal(wi);
         foreach (var a in admins)
         {
+            // name -> SID lookups can hit the domain controller; cache them (a failed lookup is cached as null)
             var sid = _sidCache.GetOrAdd(a.Trim(), name =>
             {
                 var r = ResolveAdminEntry(name);
@@ -175,16 +234,19 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                 return r;
             });
             if (sid is null) continue;
+            // the account itself, or a group SID in the token (IsInRole covers nested groups)
             if (sid == wi.User || wp.IsInRole(sid)) return true;
         }
         return false;
     }
 
     /// <summary>
-    /// Account or group name (or SID) of web.admins → SID. Built-in groups have language-dependent names
-    /// ("BUILTIN\Administrators" is "VORDEFINIERT\Administratoren" on German Windows) – their usual names are
+    /// Account or group name (or SID) of web.admins -&gt; SID. Built-in groups have language-dependent names
+    /// ("BUILTIN\Administrators" is "VORDEFINIERT\Administratoren" on German Windows) - their usual names are
     /// mapped to the fixed SID, so the default works on every language.
     /// </summary>
+    /// <param name="name">"DOMAIN\name", "name", a UPN or an SID string ("S-1-...").</param>
+    /// <returns>The SID, or null when the entry is empty, malformed or not known to Windows / the domain.</returns>
     internal static SecurityIdentifier? ResolveAdminEntry(string name)
     {
         name = name.Trim();
@@ -201,6 +263,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         }
     }
 
+    /// <summary>English and German names of the local Administrators group, mapped to its fixed SID S-1-5-32-544.</summary>
     private static readonly Dictionary<string, WellKnownSidType> WellKnown = new(StringComparer.OrdinalIgnoreCase)
     {
         ["BUILTIN\\Administrators"] = WellKnownSidType.BuiltinAdministratorsSid,
@@ -220,11 +283,20 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         return string.Equals(local, a, StringComparison.OrdinalIgnoreCase) ? $"{a} ({sid.Value})" : $"{a} = {local} ({sid.Value})";
     }));
 
+    /// <summary>The logged-on Windows account ("DOMAIN\user"), or "?".</summary>
     private static string User(HttpContext ctx) => ctx.User.Identity?.Name ?? "?";
 
+    /// <summary>
+    /// Audit trail: writes "Web admin USER (IP): what" to server.log at INFO level for every change made in the web admin.
+    /// </summary>
+    /// <remarks>The exact format is parsed by <see cref="LogStats.Parse"/> for the "Web admin changes" section of the daily report - keep them in step.</remarks>
     private void Audit(HttpContext ctx, string what) => _log.Info($"Web admin {User(ctx)} ({Remote(ctx)}): {what}");
 
     // ===================================================================================== static files
+    /// <summary>
+    /// Maps the UI files (embedded resources "web/...") to fixed paths. They are read once at start, so a new UI
+    /// needs a new build; only these four paths exist - there is no file system access from URLs.
+    /// </summary>
     private static void MapStatic(WebApplication app)
     {
         var asm = Assembly.GetExecutingAssembly();
@@ -247,16 +319,26 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     // ===================================================================================== API
+    /// <summary>camelCase JSON, as app.js expects it.</summary>
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    /// <summary>200 with <paramref name="o"/> as JSON.</summary>
     private static IResult Ok(object o) => Results.Json(o, Json);
+    /// <summary>Error response <c>{ error }</c>; app.js shows the text in a toast or notice.</summary>
     private static IResult Bad(string error, int status = 400) => Results.Json(new { error }, Json, statusCode: status);
 
+    /// <summary>
+    /// Maps the JSON API under /api. All endpoints are behind Gate and Login (see the file header); request bodies
+    /// are JSON (bound to the DTO classes at the end of this file) unless noted otherwise. Errors are
+    /// <c>{ error: "text" }</c> with a 4xx/5xx status. Every changing endpoint writes an <see cref="Audit"/> line.
+    /// </summary>
     private void MapApi(WebApplication app)
     {
         var db = _h.Db;
         var api = app.MapGroup("/api");
 
+        // GET /api/me - who is logged on and facts about the server (shown in the header and on Overview).
+        // Response: { user, address, server: { machine, version, udpPort, webPort, fingerprint, certificate, dataDir } }
         api.MapGet("/me", (HttpContext ctx) => Ok(new
         {
             user = User(ctx),
@@ -273,11 +355,14 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             },
         }));
 
+        // GET /api/overview - counters for the Overview cards.
+        // Response: { pending, clients, senders, sessionsOnline, usersOnline, messages24h, groups, groupsError, accessActive, sound }
         api.MapGet("/overview", () =>
         {
             var regs = db.Registrations();
             var sessions = db.OnlineSessions();
             long day = Protocol.Now - 86_400_000L;
+            // counted from the newest 1000 history entries only - enough for a "last 24 h" card
             var recent = db.History(1000).Where(m => m.CreatedAt >= day).ToList();
             return Ok(new
             {
@@ -295,6 +380,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- registrations
+        // GET /api/registrations?status=pending|approved|rejected|all - registered client and sender keys (Approvals page).
+        // Response: [ { keyId, shortId, kind, identity, machine, osUser, status, createdAt, decidedAt, lastSeen, lastAddress, fingerprint, online } ]
         api.MapGet("/registrations", (string? status) =>
         {
             var online = db.OnlineSessions().Select(s => s.KeyId).ToHashSet();
@@ -306,6 +393,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             }));
         });
 
+        // POST /api/registrations/{keyId}/approve|reject - decide on a registration. No body. Response: { ok: true }; 404 if unknown.
         api.MapPost("/registrations/{keyId}/{action}", (HttpContext ctx, string keyId, string action) =>
         {
             var r = db.GetRegistration(keyId);
@@ -317,6 +405,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // DELETE /api/registrations/{keyId} - forget a registration (the client must register and be approved again).
+        // Response: { ok: true }; 404 if unknown.
         api.MapDelete("/registrations/{keyId}", (HttpContext ctx, string keyId) =>
         {
             var r = db.GetRegistration(keyId);
@@ -327,12 +417,17 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- sessions, history
+        // GET /api/sessions[?all=true] - running client instances (Clients online page); all=true includes offline ones.
+        // Response: [ { instanceId, upn, machine, port, addresses, observed, version, startedAt, lastSeen, online } ]
         api.MapGet("/sessions", (bool? all) =>
             Ok((all == true ? db.AllSessions() : db.OnlineSessions()).Select(s => new
             {
                 s.InstanceId, s.Upn, s.Machine, s.Port, s.Addresses, s.Observed, s.Version, s.StartedAt, s.LastSeen, s.Online,
             })));
 
+        // GET /api/messages?limit=N&user=UPN - message history, newest first (limit 1..2000, default 200; user = only messages to that UPN).
+        // Response: [ { id, createdAt, sender, fromLabel, targets, title, severity, timeout, preview, recipients,
+        //              confirmed, received, pending, timeouts, expired } ] - preview: plain text, at most 160 characters.
         api.MapGet("/messages", (int? limit, string? user) =>
             Ok(db.History(Math.Clamp(limit ?? 200, 1, 2000), string.IsNullOrWhiteSpace(user) ? null : user.Trim()).Select(m =>
             {
@@ -350,6 +445,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                 };
             })));
 
+        // GET /api/messages/{id} - one message with the delivery state per recipient and per client (same data as a sender's query).
+        // Response: { id, createdAt, sender, fromLabel, targets, title, text, format, severity, timeout, expiresAt, recipients: [...] }; 404 if unknown.
         api.MapGet("/messages/{id}", (string id) =>
         {
             var m = db.GetMessage(id);
@@ -362,6 +459,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // POST /api/send - send a message from the web admin (sender shows as "web:USER").
+        // Body: SendRequest { to: "upn, @group, ...", title, text, severity: LOW|MEDIUM|HIGH|CRITICAL, timeout (s, 0 = until confirmed),
+        //       format: "markup"|"plain", from (optional label) }.
+        // Response: { ok, id, recipients: [upn], unknown: [upn never seen], online: number of clients online }.
         api.MapPost("/send", (HttpContext ctx, SendRequest req) =>
         {
             if (!SeverityExt.TryParse(req.Severity, out var sev)) return Bad("Severity: LOW, MEDIUM, HIGH or CRITICAL.");
@@ -377,6 +478,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- groups
+        // GET /api/groups - the groups of groups.json, each with the UPNs it resolves to today.
+        // Response: { groups: [ { name, members: [..], resolved: [upn] } ], known: [all known UPNs], error: load error of groups.json or null }
         api.MapGet("/groups", () =>
         {
             var g = _h.Server.Groups;
@@ -392,16 +495,21 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // PUT /api/groups - replace groups.json. Body: GroupsRequest { groups: [ { name, members: [..] } ] }. Response: { ok: true }.
+        // The file is rewritten with a standard header (comments of a hand-edited file are lost); the groups
+        // watcher picks the change up, so it applies without a restart.
         api.MapPut("/groups", (HttpContext ctx, GroupsRequest req) =>
         {
             var list = req.Groups ?? [];
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // pass 1: names valid and unique (needed before pass 2 can check "@group" references)
             foreach (var g in list)
             {
                 g.Name = (g.Name ?? "").Trim().TrimStart('@');
                 if (!GroupName().IsMatch(g.Name)) return Bad($"Group name '{g.Name}': letters, digits, '.', '_' and '-' only (max. 64).");
                 if (!names.Add(g.Name)) return Bad($"Group '{g.Name}' exists twice.");
             }
+            // pass 2: members cleaned up and each one a UPN, a * pattern or a reference to a group of this list
             foreach (var g in list)
             {
                 g.Members = (g.Members ?? []).Select(m => m.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -411,6 +519,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                     else if (!m.Contains('@') && !m.Contains('*')) return Bad($"Group '{g.Name}': '{m}' is neither a UPN (user@domain), a pattern with * nor @group.");
                 }
             }
+            // written by hand (not JsonSerializer) to get one line per group and the comment header
             var sb = new StringBuilder();
             sb.Append("{\n  // Groups: name → members. A member is a UPN, a pattern with * (matches the UPNs of approved clients)\n");
             sb.Append("  // or another group \"@name\". Senders address a group as \"@name\". Changes apply immediately (no restart).\n");
@@ -429,6 +538,9 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- client sending (client-send.json)
+        // GET /api/sendrights - who may send from the tray client and to which groups.
+        // Response: { rules: [ { who: [..], groups: [..], senders: [UPNs the "who" resolves to] } ], groups: [all group names],
+        //            known: [all known UPNs], error: load error of client-send.json or null }
         api.MapGet("/sendrights", () =>
         {
             var r = _h.Server.SendRights;
@@ -447,6 +559,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // GET /api/sendrights/check?upn=user@domain - what one user may send, by the saved rules.
+        // Response: { upn, canSend, groups: [group names], users: [single UPNs reachable] }; 400 if not a UPN.
         api.MapGet("/sendrights/check", (string? upn) =>
         {
             upn = (upn ?? "").Trim();
@@ -455,6 +569,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { upn, canSend = a.CanSend, groups = a.Groups.Keys, users = a.Users });
         });
 
+        // PUT /api/sendrights - replace client-send.json. Body: SendRightsRequest { rules: [ { who: [..], groups: [..] } ] }.
+        // Response: { ok: true }; 400 with all validation errors joined by "; ". Applies without a restart (file watcher).
         api.MapPut("/sendrights", (HttpContext ctx, SendRightsRequest req) =>
         {
             var rules = (req.Rules ?? []).Select(r => new SendRights.Rule(
@@ -483,6 +599,9 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
         // -------------------------------------------------------------------------- settings
         // inactive clients: how many days without contact before a client is deleted (applies without a restart)
+        // GET /api/settings/inactive[?days=N] - the current setting and, for N days (default: the current setting),
+        // the clients that would be deleted now (preview while typing).
+        // Response: { days, checkedDays, candidates: [ { shortId, identity, machine, status, lastSeen } ] }
         api.MapGet("/settings/inactive", (int? days) =>
         {
             int d = Math.Clamp(days ?? _h.Server.InactiveClientDays, 0, 3650);
@@ -495,21 +614,27 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // PUT /api/settings/inactive - set inactiveClientDays in server.json (0 = never) and delete the inactive clients at once.
+        // Body: InactiveRequest { days }. Response: { ok, deleted: number of clients deleted }.
         api.MapPut("/settings/inactive", (HttpContext ctx, InactiveRequest req) =>
         {
             if (req.Days is not int d || d < 0 || d > 3650) return Bad("Days: 0 (never) to 3650.");
             var text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson;
+            // SetTopLevel edits just this one value in the text, so the comments in server.json survive
             var updated = ServerConfig.SetTopLevel(text, "inactiveClientDays", d.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Backup(_cfg.ConfigFile);
             WriteAtomic(_cfg.ConfigFile, updated);
             _h.Server.InactiveClientDays = d;
             Audit(ctx, $"set inactiveClientDays = {d}");
             int deleted = 0;
+            // the UDP server's lock: registrations and sessions must not change while clients are deleted
             lock (_h.Server.Gate) deleted = _h.Server.DeleteInactiveClients(Protocol.Now);
             return Ok(new { ok = true, deleted });
         });
 
         // -------------------------------------------------------------------------- support mail ("Send logfile to support")
+        // GET /api/settings/supportmail - the SMTP account the clients use to mail their log. The password is never returned.
+        // Response: { configured, host, port, security: starttls|ssl|none, user, hasPassword, from, to }
         api.MapGet("/settings/supportmail", () =>
         {
             var m = _h.Server.SupportMail.Current;
@@ -522,6 +647,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // PUT /api/settings/supportmail - save the account (stored DPAPI-encrypted; clients get it with their next report to the server).
+        // Body: SupportMailRequest (empty password = keep the saved one). Response: { ok: true }; 400 with the validation error.
         api.MapPut("/settings/supportmail", (HttpContext ctx, SupportMailRequest req) =>
         {
             var (s, error) = SupportMailFrom(req);
@@ -531,6 +658,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // DELETE /api/settings/supportmail - remove the account (clients drop their copy and hide the button). Response: { ok: true }.
         api.MapDelete("/settings/supportmail", (HttpContext ctx) =>
         {
             _h.Server.SupportMail.Clear();
@@ -539,10 +667,12 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // sends a test mail from the server with the values of the form (not saved); a missing password = the saved one
+        // POST /api/settings/supportmail/test - Body: SupportMailRequest. Response: { ok: true }; 502 with the SMTP error.
         api.MapPost("/settings/supportmail/test", async (HttpContext ctx, SupportMailRequest req) =>
         {
             var (s, error) = SupportMailFrom(req);
             if (s is null) return Bad(error!);
+            // a tiny zip like the one a client sends, so attachment filters on the mail path are tested too
             var zip = new MemoryStream();
             using (var z = new System.IO.Compression.ZipArchive(zip, System.IO.Compression.ZipArchiveMode.Create, true))
             using (var w = new StreamWriter(z.CreateEntry("test.log").Open()))
@@ -561,6 +691,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- daily report
+        // GET /api/settings/report - schedule and state of the daily report (see ReportService).
+        // Response: { enabled, time: "HH:mm", to, mailConfigured, defaultTo: support mail recipients, lastSent, lastAttempt, lastError }
         api.MapGet("/settings/report", () =>
         {
             var r = _h.Server.Report.Settings;
@@ -573,11 +705,14 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // PUT /api/settings/report - Body: ReportRequest { enabled, time: "HH:mm", to (empty = support mail recipients) }.
+        // Response: { ok: true }; 400 for a bad time or address. Saved to report.json, applies without a restart.
         api.MapPut("/settings/report", (HttpContext ctx, ReportRequest req) =>
         {
             var time = (req.Time ?? "").Trim();
             if (ReportSettings.CheckTime(time) is { } e) return Bad(e);
             var to = string.Join(", ", SupportMailSettings.SplitAddresses(req.To));
+            // reuse the address check of the mail settings: a dummy account that differs only in the recipients
             if (to.Length > 0 && new SupportMailSettings { Host = "x", From = "a@b.c", To = to }.Validate() is { } bad) return Bad(bad);
             _h.Server.Report.Configure(req.Enabled, time, to);
             Audit(ctx, $"set the daily report: {(req.Enabled ? $"on, at {time}" : "off")}, to {(to.Length == 0 ? "the support mail recipients" : to)}");
@@ -585,6 +720,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // the report for the last N hours (default 24), as text, without sending it
+        // GET /api/report/preview?hours=N (1..168) - Response: { subject, text }
         api.MapGet("/report/preview", (int? hours) =>
         {
             var now = DateTime.Now;
@@ -592,6 +728,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { subject = r.Subject, text = r.ToText() });
         });
 
+        // POST /api/report/send - build the report for the last N hours and mail it now. Does not change the schedule
+        // (LastSent stays), so the next scheduled report still covers its full period.
+        // Body: ReportSendRequest { hours (1..168, default 24), to (empty = configured recipients) }.
+        // Response: { ok, subject }; 502 with the mail error.
         api.MapPost("/report/send", async (HttpContext ctx, ReportSendRequest req) =>
         {
             var now = DateTime.Now;
@@ -601,12 +741,19 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return error is null ? Ok(new { ok = true, subject = r.Subject }) : Bad(error, 502);
         });
 
+        // GET /api/config - server.json as text (comments included), or the default text if the file does not exist.
+        // Response: { text, path }
         api.MapGet("/config", () => Ok(new { text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson, path = _cfg.ConfigFile }));
 
+        // PUT /api/config - save server.json, optionally restart the server.
+        // Body: ConfigRequest { text, apply (true = restart afterwards) }. Response: { ok, restarting, webPort }.
+        // Refused (400) when the text does not load, when it would switch the web admin off, or when web.admins
+        // would no longer include the caller. web.admins and inactiveClientDays apply at once, the rest after a restart.
         api.MapPut("/config", (HttpContext ctx, ConfigRequest req) =>
         {
             var text = (req.Text ?? "").Replace("\r\n", "\n");
             ServerConfig test;
+            // validate with the real loader: write the text to a throw-away folder and load it from there
             var tmpDir = Path.Combine(Path.GetTempPath(), "mr-cfg-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -627,6 +774,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true, restarting = req.Apply, webPort = test.WebPort });
         });
 
+        // POST /api/restart - restart the server inside the running process (ServerHost.RequestRestart). No body. Response: { ok: true }.
         api.MapPost("/restart", (HttpContext ctx) =>
         {
             Audit(ctx, "restarted the server");
@@ -635,8 +783,11 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- web admins
+        // GET /api/admins - the web.admins entries, resolved, and the caller's own account and groups (to pick from).
+        // Response: { entries: [AccountInfo], me: { user, sid, groups: [AccountInfo of type "group"] } }
         api.MapGet("/admins", (HttpContext ctx) =>
         {
+            // Login has already ensured a Windows logon, so the cast is safe here
             var wi = (WindowsIdentity)ctx.User.Identity!;
             return Ok(new
             {
@@ -650,12 +801,17 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // GET /api/admins/check?name=X - resolve one candidate entry before it is added to the list.
+        // Response: AccountInfo { value, sid, account, type, you }; 404 if not a known account or group.
         api.MapGet("/admins/check", (HttpContext ctx, string? name) =>
         {
             var a = Account((name ?? "").Trim(), (WindowsIdentity)ctx.User.Identity!);
             return a.Sid is null ? Bad($"'{name}' is not a known account or group.", 404) : Ok(a);
         });
 
+        // GET /api/admins/search?q=text - search-as-you-type in Active Directory (at least 2 characters, at most 25 hits).
+        // Response: { results: [ { name, display, type } ], error } - an AD failure is reported in "error" with status 200,
+        // so the page can show it without a toast.
         api.MapGet("/admins/search", (string? q) =>
         {
             q = (q ?? "").Trim();
@@ -664,6 +820,9 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             catch (Exception ex) { return Ok(new { results = Array.Empty<object>(), error = $"Active Directory search not available: {ex.Message}" }); }
         });
 
+        // PUT /api/admins - replace web.admins in server.json; applies at once (no restart).
+        // Body: AdminsRequest { entries: [names or SIDs] }. Response: { ok: true }; 400 for unknown entries,
+        // 409 when the new list would not include the caller (self lock-out protection).
         api.MapPut("/admins", (HttpContext ctx, AdminsRequest req) =>
         {
             var list = (req.Entries ?? []).Select(e => e.Trim()).Where(e => e.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -673,6 +832,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             if (!IsAdmin(ctx, list)) return Bad($"This list would lock you ({User(ctx)}) out – keep an entry that includes you.", 409);
             var text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson;
             var updated = ServerConfig.SetWebAdmins(text, list);
+            // SetWebAdmins edits the text in place; load the result once to be sure the edit produced exactly this list
             var tmpDir = Path.Combine(Path.GetTempPath(), "mr-cfg-" + Guid.NewGuid().ToString("N"));
             try
             {
@@ -690,6 +850,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- client update
+        // GET /api/update - the client update on offer (signed MessageRouter.exe in the update folder) and the online clients by version.
+        // Response: { folder, file, version, size, hash, keyId, problem, spreadMinutes, versions: [ { version, count, older, selfUpdate } ] }
         api.MapGet("/update", () =>
         {
             var u = _h.Server.Update;
@@ -720,12 +882,15 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- alarm sound
+        // GET /api/sound - the alarm sound for CRITICAL messages. Response: { hash, size, ext } (hash null = none set).
         api.MapGet("/sound", () =>
         {
             var (hash, size, ext) = _h.Server.Sound.Info;
             return Ok(new { hash, size, ext });
         });
 
+        // GET /api/sound/file - the sound itself (audio/wav or audio/mpeg) for the player on the Settings page; 404 if none.
+        // app.js appends ?h=HASH only to defeat caching; the parameter is ignored here.
         api.MapGet("/sound/file", () =>
         {
             var s = _h.Server.Sound;
@@ -734,11 +899,14 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Results.Bytes(data, s.Info.Ext == "mp3" ? "audio/mpeg" : "audio/wav");
         });
 
+        // PUT /api/sound - upload a new sound. Body: the raw file bytes (not JSON); header X-File-Name: URL-encoded
+        // file name (its extension decides .wav / .mp3). Response: { ok: true }; 400 for a wrong type or an invalid file.
         api.MapPut("/sound", async (HttpContext ctx) =>
         {
             var name = ctx.Request.Headers["X-File-Name"].ToString();
             var ext = Path.GetExtension(Uri.UnescapeDataString(name)).ToLowerInvariant();
             if (!SoundStore.Extensions.Contains(ext)) return Bad("Only .wav and .mp3 files.");
+            // the upload goes to a temp file first; SoundStore.Set checks it (extension, size) and copies it into the data folder
             var tmp = Path.Combine(Path.GetTempPath(), $"mr-sound-{Guid.NewGuid():N}{ext}");
             try
             {
@@ -751,6 +919,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // DELETE /api/sound - remove the sound (clients fall back to their built-in one). Response: { ok: true }.
         api.MapDelete("/sound", (HttpContext ctx) =>
         {
             _h.Server.Sound.Clear();
@@ -759,17 +928,23 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- access list
+        // GET /api/access - access.txt with the current DNS resolution of each entry.
+        // Response: { enabled, active, entries: [ { value, note, dns, ips, error } ], problems: [invalid lines], myAddress, file }
         api.MapGet("/access", (HttpContext ctx) => Ok(new
         {
             enabled = _access.Enabled, active = _access.Active, entries = _access.Status(), problems = _access.Problems,
             myAddress = Remote(ctx)?.ToString(), file = _cfg.AccessFile,
         }));
 
+        // PUT /api/access - replace access.txt. Body: AccessRequest { enabled, entries: [ { value, note } ] }.
+        // Response: { ok: true }; 400 for an invalid entry, 409 when the caller's own address would be locked out.
         api.MapPut("/access", (HttpContext ctx, AccessRequest req) =>
         {
             var entries = new List<AccessList.Entry>();
             foreach (var e in req.Entries ?? [])
             {
+                // '#' starts a comment in access.txt and a note must stay on its line - strip both from notes;
+                // duplicate values are dropped silently
                 var (entry, err) = AccessList.ParseEntry(e.Value ?? "", (e.Note ?? "").Replace("#", "").ReplaceLineEndings(" "));
                 if (err != null) return Bad(err);
                 if (entry != null && entries.All(x => !x.Value.Equals(entry.Value, StringComparison.OrdinalIgnoreCase))) entries.Add(entry);
@@ -782,9 +957,11 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         });
 
         // -------------------------------------------------------------------------- log
+        // GET /api/log?lines=N - the last N lines of server.log (10..5000, default 300). Response: { lines: [..] }
         api.MapGet("/log", (int? lines) => Ok(new { lines = Tail(_cfg.LogFile, Math.Clamp(lines ?? 300, 10, 5000)) }));
     }
 
+    /// <summary>Replaces the admin list at run time and drops the cached SID lookups, so the new entries are resolved fresh.</summary>
     private void SetAdmins(IReadOnlyList<string> admins)
     {
         _admins = admins;
@@ -792,6 +969,12 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         _log.Info($"Web admin: admins are now {DescribeAdmins()}");
     }
 
+    /// <summary>A web.admins entry as the Admins page shows it.</summary>
+    /// <param name="Value">The entry as written in web.admins.</param>
+    /// <param name="Sid">Its SID, or null when it cannot be resolved.</param>
+    /// <param name="Account">"DOMAIN\name" as this server sees the SID, or null.</param>
+    /// <param name="Type">"user", "group", "computer", "other" or "unknown".</param>
+    /// <param name="You">True when the entry includes the caller (own account or one of the caller's groups).</param>
     public sealed record AccountInfo(string Value, string? Sid, string? Account, string Type, bool You);
 
     /// <summary>An entry of web.admins (name or SID): its SID, account name on this server, type, and whether it includes the caller.</summary>
@@ -804,6 +987,11 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         return new AccountInfo(value, sid.Value, account, type, you);
     }
 
+    /// <summary>
+    /// SID -&gt; "DOMAIN\name" and account type via the Win32 LookupAccountSid (P/Invoke), because .NET's
+    /// SecurityIdentifier.Translate gives the name but not the SID_NAME_USE type.
+    /// </summary>
+    /// <returns>The account name and "user", "group" (group, alias, well-known group), "computer" or "other"; (null, "unknown") if the lookup fails.</returns>
     private static (string? Account, string Type) LookupSid(SecurityIdentifier sid)
     {
         var bytes = new byte[sid.BinaryLength];
@@ -813,16 +1001,25 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         int cn = name.Capacity, cd = domain.Capacity;
         if (!LookupAccountSid(null, bytes, name, ref cn, domain, ref cd, out int use)) return (null, "unknown");
         var account = domain.Length > 0 ? $"{domain}\\{name}" : name.ToString();
+        // SID_NAME_USE: 1 SidTypeUser, 2 SidTypeGroup, 4 SidTypeAlias (local group), 5 SidTypeWellKnownGroup, 9 SidTypeComputer
         var type = use switch { 1 => "user", 2 or 4 or 5 => "group", 9 => "computer", _ => "other" };
         return (account, type);
     }
 
+    /// <summary>Win32 LookupAccountSidW (advapi32). <paramref name="system"/> null = the local computer (which asks the domain as needed).</summary>
     [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern bool LookupAccountSid(string? system, byte[] sid, StringBuilder name, ref int cchName, StringBuilder domain, ref int cchDomain, out int use);
 
     /// <summary>Users and groups in the server's AD domain whose logon name, name or display name starts with <paramref name="q"/>.</summary>
+    /// <remarks>
+    /// Runs as the service account against the default naming context of the server's domain (RootDSE). A
+    /// "DOMAIN\" prefix in the query is ignored; the rest is escaped for the LDAP filter (RFC 4515) so the
+    /// user's input cannot change the filter. Throws when there is no domain or AD is not reachable.
+    /// </remarks>
+    /// <returns>Up to 25 anonymous objects { name: "DOMAIN\name", display, type }.</returns>
     private static List<object> SearchDirectory(string q)
     {
+        // LDAP filter escaping: \ * ( ) NUL -> \xx
         static string Esc(string s) => new(s.SelectMany(c => c switch
         {
             '\\' => "\\5c", '*' => "\\2a", '(' => "\\28", ')' => "\\29", '\0' => "\\00", _ => c.ToString(),
@@ -845,6 +1042,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         {
             if (r.Properties["objectSid"] is not { Count: > 0 } sp || sp[0] is not byte[] sb) continue;
             var sid = new SecurityIdentifier(sb, 0);
+            // name and type through LookupAccountSid, so the result has the same "DOMAIN\name" form as web.admins entries
             var (account, type) = LookupSid(sid);
             if (account is null) continue;
             var display = r.Properties["displayName"] is { Count: > 0 } dp ? dp[0]?.ToString() : null;
@@ -853,20 +1051,27 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         return list;
     }
 
+    /// <summary>Valid group name: starts with a letter or digit, then letters, digits, '.', '_', '-'; 1 to 64 characters.</summary>
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
     private static partial Regex GroupName();
 
+    /// <summary>Asks the host to restart the server (fire and forget), one second later so the HTTP response is delivered first.</summary>
     private void RestartSoon() => _ = Task.Run(async () =>
     {
         await Task.Delay(1000).ConfigureAwait(false);   // let the answer reach the browser first
         _h.RequestRestart();
     });
 
+    /// <summary>Keeps the current version of a file as FILE.bak (one generation) before it is overwritten.</summary>
     private static void Backup(string path)
     {
         if (File.Exists(path)) File.Copy(path, path + ".bak", overwrite: true);
     }
 
+    /// <summary>
+    /// Writes UTF-8 without BOM to FILE.tmp and then renames it over the file, so the file watchers of the server
+    /// never see a half-written file.
+    /// </summary>
     private static void WriteAtomic(string path, string text)
     {
         var tmp = path + ".tmp";
@@ -874,9 +1079,17 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         File.Move(tmp, path, overwrite: true);
     }
 
+    /// <summary>
+    /// The last <paramref name="lines"/> lines of a text file that the logger may be writing at the same time.
+    /// </summary>
+    /// <remarks>
+    /// Reads only the end of the file, estimating 300 bytes per line, so a big log is not read completely; when the
+    /// lines are longer than that, fewer lines than requested come back.
+    /// </remarks>
     private static List<string> Tail(string path, int lines)
     {
         if (!File.Exists(path)) return [];
+        // shared read: the logger keeps the file open for writing (and may rotate = delete/rename it)
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         long start = Math.Max(0, fs.Length - lines * 300L);
         fs.Seek(start, SeekOrigin.Begin);
@@ -888,6 +1101,16 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     // ===================================================================================== certificate
+    /// <summary>
+    /// The TLS certificate of the web admin:
+    /// <list type="number">
+    /// <item>web.certificate set in server.json: that certificate (by thumbprint, with private key) from LocalMachine\My or CurrentUser\My.</item>
+    /// <item>Otherwise the self-signed certificate stored DPAPI-encrypted (machine scope) in the data folder - reused while it is
+    /// valid for more than 30 days and covers all current DNS names.</item>
+    /// <item>Otherwise a new self-signed certificate (RSA 2048, 5 years, server authentication) is created and stored.</item>
+    /// </list>
+    /// </summary>
+    /// <exception cref="InvalidOperationException">web.certificate is set but no matching certificate with private key exists.</exception>
     private X509Certificate2 LoadCertificate()
     {
         if (_cfg.WebCertificate is { } thumb)
@@ -909,6 +1132,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             try
             {
                 var c = Import(ProtectedData.Unprotect(File.ReadAllBytes(_cfg.WebCertFile), CertEntropy, DataProtectionScope.LocalMachine));
+                // renew when it expires within 30 days, or when the machine got a name the certificate does not cover
                 var san = c.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault()?.EnumerateDnsNames().ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
                 if (c.NotAfter > DateTime.Now.AddDays(30) && names.All(san.Contains)) return c;
                 c.Dispose();
@@ -917,6 +1141,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             catch (CryptographicException ex) { _log.Warn($"Web admin: {_cfg.WebCertFile} unreadable ({ex.Message}) - creating a new certificate"); }
         }
 
+        // new self-signed certificate: all DNS names plus the loopback addresses as SANs, end entity, EKU server authentication
         using var rsa = RSA.Create(2048);
         var req = new CertificateRequest($"CN=Message Router {Identity.Machine}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var sanb = new SubjectAlternativeNameBuilder();
@@ -927,6 +1152,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
         req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
+        // valid from yesterday so a client clock slightly behind does not reject it
         using var created = req.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddYears(5));
         var pfx = created.Export(X509ContentType.Pkcs12);
         File.WriteAllBytes(_cfg.WebCertFile, ProtectedData.Protect(pfx, CertEntropy, DataProtectionScope.LocalMachine));
@@ -934,10 +1160,15 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         return Import(pfx);
     }
 
+    /// <summary>Loads a PFX with a persisted private key (machine key set when running elevated / as the service, else the user's).</summary>
     private static X509Certificate2 Import(byte[] pfx) =>
         // Windows TLS (SChannel) needs the private key in a key container, not an ephemeral one
         X509CertificateLoader.LoadPkcs12(pfx, null, ServiceControl.IsAdmin() ? X509KeyStorageFlags.MachineKeySet : X509KeyStorageFlags.UserKeySet);
 
+    /// <summary>
+    /// The names the self-signed certificate must cover: computer name, localhost, the default server name of the
+    /// protocol, the FQDN, the machine identity and the extra names of web.names - lower case, without duplicates.
+    /// </summary>
     private List<string> DnsNames()
     {
         var names = new List<string> { Environment.MachineName.ToLowerInvariant(), "localhost", Protocol.DefaultServerName };
@@ -948,6 +1179,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     // ===================================================================================== request bodies
+    // JSON bodies of the API (camelCase in JSON). All properties are nullable / optional: the endpoints validate and
+    // answer with a readable error instead of relying on model binding errors.
+
+    /// <summary>Body of POST /api/send.</summary>
     public sealed class SendRequest
     {
         public string? To { get; set; }
@@ -959,22 +1194,27 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public string? From { get; set; }
     }
 
+    /// <summary>One group in PUT /api/groups; the endpoint trims and normalizes Name and Members in place.</summary>
     public sealed class GroupDto
     {
         public string? Name { get; set; }
         public List<string>? Members { get; set; }
     }
 
+    /// <summary>Body of PUT /api/groups: the complete new group list.</summary>
     public sealed class GroupsRequest { public List<GroupDto>? Groups { get; set; } }
 
+    /// <summary>One rule of PUT /api/sendrights: who (UPNs, patterns, @groups) may send to which groups.</summary>
     public sealed class SendRuleDto
     {
         public List<string>? Who { get; set; }
         public List<string>? Groups { get; set; }
     }
 
+    /// <summary>Body of PUT /api/settings/inactive (days without contact; 0 = never delete).</summary>
     public sealed class InactiveRequest { public int? Days { get; set; } }
 
+    /// <summary>Body of PUT /api/settings/report.</summary>
     public sealed class ReportRequest
     {
         public bool Enabled { get; set; }
@@ -982,6 +1222,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public string? To { get; set; }
     }
 
+    /// <summary>Body of POST /api/report/send.</summary>
     public sealed class ReportSendRequest
     {
         public int? Hours { get; set; }
@@ -989,6 +1230,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public string? To { get; set; }
     }
 
+    /// <summary>Body of PUT /api/settings/supportmail and POST /api/settings/supportmail/test.</summary>
     public sealed class SupportMailRequest
     {
         public string? Host { get; set; }
@@ -997,11 +1239,18 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         public string? User { get; set; }
         /// <summary>Null or empty: keep the saved password (it is never sent to the browser).</summary>
         public string? Password { get; set; }
+        /// <summary>True: remove the saved password (an empty Password alone keeps it).</summary>
         public bool ClearPassword { get; set; }
         public string? From { get; set; }
+        /// <summary>One or more addresses, separated by commas or semicolons.</summary>
         public string? To { get; set; }
     }
 
+    /// <summary>
+    /// Turns the form values into validated <see cref="SupportMailSettings"/>. Password rules: no user -&gt; no
+    /// password; ClearPassword -&gt; none; an empty password -&gt; the saved one (the browser never gets it back).
+    /// </summary>
+    /// <returns>The settings, or null and the validation error.</returns>
     private (SupportMailSettings? Settings, string? Error) SupportMailFrom(SupportMailRequest r)
     {
         var saved = _h.Server.SupportMail.Current;
@@ -1019,22 +1268,29 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         return s.Validate() is { } e ? (null, e) : (s, null);
     }
 
+    /// <summary>Body of PUT /api/sendrights: the complete new rule list.</summary>
     public sealed class SendRightsRequest { public List<SendRuleDto>? Rules { get; set; } }
 
+    /// <summary>Body of PUT /api/config.</summary>
     public sealed class ConfigRequest
     {
+        /// <summary>The complete server.json text (JSON with comments).</summary>
         public string? Text { get; set; }
+        /// <summary>True: restart the server after saving.</summary>
         public bool Apply { get; set; }
     }
 
+    /// <summary>Body of PUT /api/admins: the new web.admins list (names or SIDs).</summary>
     public sealed class AdminsRequest { public List<string>? Entries { get; set; } }
 
+    /// <summary>One access.txt line: an IP address, a CIDR network or a DNS name, with an optional note.</summary>
     public sealed class AccessEntryDto
     {
         public string? Value { get; set; }
         public string? Note { get; set; }
     }
 
+    /// <summary>Body of PUT /api/access. Enabled = false keeps the entries but lets every address in.</summary>
     public sealed class AccessRequest
     {
         public bool Enabled { get; set; }

@@ -1,3 +1,6 @@
+// SendRights.cs - who may send messages from the tray client, and to whom (client-send.json).
+// Senders (mrsend) are not affected: an approved sender may send to anybody.
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -18,19 +21,31 @@ public sealed class SendRights
 {
     private readonly string _path;
     private readonly Groups _groups;
+    /// <summary>Last write time of the file when it was last read.</summary>
     private DateTime _stamp = DateTime.MinValue;
     private List<Rule> _rules = [];
     private readonly object _lock = new();
+    /// <summary>Error of the last read of client-send.json, or null; the previous rules stay in use meanwhile.</summary>
     public string? LoadError { get; private set; }
 
+    /// <summary>One rule of client-send.json.</summary>
+    /// <param name="Who">Users the rule applies to: UPNs, *-patterns or @groups.</param>
+    /// <param name="Groups">Group names (without "@") these users may send to.</param>
     public sealed record Rule(List<string> Who, List<string> Groups);
 
     /// <summary>What one user may do: the groups (with their members) and the single users allowed as targets.</summary>
+    /// <param name="Groups">Allowed groups (name as written in groups.json) with their resolved members.</param>
+    /// <param name="Users">Union of all members: the single users that may be addressed directly.</param>
     public sealed record Allowed(SortedDictionary<string, List<string>> Groups, SortedSet<string> Users)
     {
+        /// <summary>True when the user may send at all (at least one allowed group).</summary>
         public bool CanSend => Groups.Count > 0;
 
-        /// <summary>Changes when the rights change – the client fetches the details only then.</summary>
+        /// <summary>Changes when the rights change - the client fetches the details only then.</summary>
+        /// <remarks>
+        /// First 16 hex characters of a SHA-256 over the sorted groups and members, so it also changes when the
+        /// members of a group change (new approved client matching a pattern). "" when the user cannot send.
+        /// </remarks>
         public string Hash
         {
             get
@@ -43,13 +58,17 @@ public sealed class SendRights
         }
     }
 
+    /// <param name="path">Path of client-send.json.</param>
+    /// <param name="groups">The groups the rules refer to.</param>
     public SendRights(string path, Groups groups) { _path = path; _groups = groups; }
 
+    /// <summary>The current rules, up to date with the file.</summary>
     public IReadOnlyList<Rule> Rules
     {
         get { Refresh(); lock (_lock) return _rules; }
     }
 
+    /// <summary>Re-reads client-send.json if its last write time changed (same scheme as <see cref="Groups.Refresh"/>).</summary>
     public void Refresh()
     {
         lock (_lock)
@@ -69,6 +88,10 @@ public sealed class SendRights
         }
     }
 
+    /// <summary>
+    /// Reads the "rules" array. "who" and "groups" may each be an array or a single string with several entries
+    /// separated by , ; or blanks. Non-object entries are ignored; a missing file gives no rules (nobody may send).
+    /// </summary>
     public static List<Rule> Parse(JsonObject? o)
     {
         var list = new List<Rule>();
@@ -108,10 +131,15 @@ public sealed class SendRights
     }
 
     /// <summary>The rights of <paramref name="upn"/>: allowed groups (resolved members) and allowed single users.</summary>
+    /// <param name="upn">The user asking.</param>
+    /// <param name="knownUpns">UPNs of approved clients (for patterns in "who" and in the groups).</param>
+    /// <remarks>All rules that match the user add up. Groups that do not exist (any more) are skipped.</remarks>
     public Allowed For(string upn, IReadOnlyCollection<string> knownUpns)
     {
         var groups = new SortedDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var users = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        // the user himself counts as known, so a "who" pattern like *@domain matches him even before the
+        // KnownUpns cache has caught up with his approval
         var known = knownUpns.Contains(upn, StringComparer.OrdinalIgnoreCase) ? knownUpns : [.. knownUpns, upn];
         var all = _groups.All;
         foreach (var rule in Rules)
@@ -120,6 +148,7 @@ public sealed class SendRights
             foreach (var g in rule.Groups)
             {
                 if (groups.ContainsKey(g) || !all.ContainsKey(g)) continue;
+                // key: the group name as spelled in groups.json (shown in the client), not as in the rule
                 var members = _groups.Resolve(["@" + g], known).Users.ToList();
                 groups[all.Keys.First(k => k.Equals(g, StringComparison.OrdinalIgnoreCase))] = members;
                 users.UnionWith(members);
@@ -129,6 +158,10 @@ public sealed class SendRights
     }
 
     /// <summary>Null when every target is allowed, else the reason.</summary>
+    /// <remarks>
+    /// Allowed: "@group" of an allowed group, or a single UPN that is a member of one. Patterns are always
+    /// refused (they could reach users outside the allowed groups).
+    /// </remarks>
     public static string? Check(Allowed allowed, IEnumerable<string> targets)
     {
         if (!allowed.CanSend) return "you are not allowed to send messages";
@@ -141,6 +174,7 @@ public sealed class SendRights
         return bad.Count == 0 ? null : $"not allowed for you: {string.Join(", ", bad)}";
     }
 
+    /// <summary>client-send.json written by "init": explained, with no active rule (nobody may send from the client).</summary>
     public const string DefaultJson = """
         {
           // Who may send messages from the client (tray menu "Send message …") and to which groups.

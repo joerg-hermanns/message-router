@@ -1,3 +1,6 @@
+// LogViewerForm.cs - a small "tail -f" window for client.log, opened from the About window ("Show logs").
+// It only reads the file (shared read access); the logger keeps writing and rotating it independently.
+
 using System.Diagnostics;
 using System.Drawing;
 using System.Text;
@@ -11,6 +14,7 @@ namespace MessageRouter.Client;
 /// </summary>
 internal sealed class LogViewerForm : Form
 {
+    /// <summary>How much of the end of an existing log is loaded when the window opens.</summary>
     private const int InitialBytes = 512 * 1024;
     private const int MaxChars = 4 * 1024 * 1024;           // the view keeps at most this much (cut at the front)
     private readonly string _path;
@@ -22,6 +26,8 @@ internal sealed class LogViewerForm : Form
     private DateTime _created;                              // creation time of the file read (rotation check)
     private string _partial = "";                           // last line without line end yet
 
+    /// <summary>Builds the window; reading starts when it is shown.</summary>
+    /// <param name="path">Full path of client.log.</param>
     public LogViewerForm(string path)
     {
         _path = path;
@@ -65,6 +71,7 @@ internal sealed class LogViewerForm : Form
         _timer.Tick += (_, _) => ReadNew();
     }
 
+    /// <summary>First read once the window (and its handle) exists, then poll with the timer.</summary>
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
@@ -72,6 +79,7 @@ internal sealed class LogViewerForm : Form
         _timer.Start();
     }
 
+    /// <summary>Stops polling when the window closes.</summary>
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _timer.Dispose();
@@ -79,6 +87,10 @@ internal sealed class LogViewerForm : Form
     }
 
     /// <summary>Reads what was added to the file since the last call (the logger keeps writing meanwhile).</summary>
+    /// <remarks>
+    /// Only complete lines are shown; an unfinished last line is kept in <c>_partial</c> until its line end arrives.
+    /// Internal so tests can drive it without the timer.
+    /// </remarks>
     internal void ReadNew()
     {
         try
@@ -111,6 +123,7 @@ internal sealed class LogViewerForm : Form
             }
             _created = fi.CreationTimeUtc;
 
+            // share ReadWrite|Delete so the logger can keep appending and rename the file during rotation
             using var f = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             bool first = _offset < 0;
             long start = _offset;
@@ -138,6 +151,10 @@ internal sealed class LogViewerForm : Form
         catch (UnauthorizedAccessException ex) { _info.Text = $"cannot read {_path}: {ex.Message}"; }
     }
 
+    /// <summary>
+    /// Appends text to the view. With "Follow" on it scrolls to the end; otherwise selection and scroll position
+    /// are kept, so the user can read older lines while new ones arrive. Caps the view at <see cref="MaxChars"/>.
+    /// </summary>
     private void Append(string s)
     {
         if (s.Length == 0) return;
@@ -160,17 +177,20 @@ internal sealed class LogViewerForm : Form
         SendMessage(_text.Handle, EmLineScroll, 0, top - now);
     }
 
+    /// <summary>Win32 edit control messages: EM_GETFIRSTVISIBLELINE, EM_LINESCROLL.</summary>
     private const int EmGetFirstVisibleLine = 0x00CE, EmLineScroll = 0x00B6;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
 
+    /// <summary>Puts the caret at the end and scrolls it into view.</summary>
     private void ScrollToEnd()
     {
         _text.Select(_text.TextLength, 0);
         _text.ScrollToCaret();
     }
 
+    /// <summary>Opens Explorer with the log file selected (or the folder, if the file does not exist yet).</summary>
     private void OpenFolder()
     {
         try

@@ -1,3 +1,7 @@
+// Graphics.cs - all pictures of the client (severity icons, tray icon, colors and labels per severity),
+// drawn with GDI+ at runtime so the single-file EXE needs no embedded image resources. Used by PopupForm,
+// HistoryForm, AboutForm and TrayApp.
+
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -8,6 +12,7 @@ namespace MessageRouter.Client;
 /// <summary>Severity icons and the tray icon, drawn at runtime (no image files needed in the single EXE).</summary>
 internal static class Art
 {
+    /// <summary>Strong color of a severity (icon fill, stripe at the popup's left edge).</summary>
     public static Color ColorOf(Severity s) => s switch
     {
         Severity.Low => Color.FromArgb(0x1E, 0x6F, 0xD9),
@@ -16,6 +21,7 @@ internal static class Art
         _ => Color.FromArgb(0xC6, 0x1C, 0x1C),
     };
 
+    /// <summary>Light background tint of a severity (popup header).</summary>
     public static Color TintOf(Severity s) => s switch
     {
         Severity.Low => Color.FromArgb(0xEA, 0xF2, 0xFC),
@@ -24,6 +30,7 @@ internal static class Art
         _ => Color.FromArgb(0xFD, 0xE3, 0xE3),
     };
 
+    /// <summary>User-facing word for a severity, shown in the popup header.</summary>
     public static string LabelOf(Severity s) => s switch
     {
         Severity.Low => "Info",
@@ -33,6 +40,10 @@ internal static class Art
     };
 
     /// <summary>LOW: blue circle "i" · MEDIUM: yellow circle "!" · HIGH: orange triangle "!" · CRITICAL: red octagon "!".</summary>
+    /// <remarks>Shapes differ, not only colors, so the severity can be told apart by color-blind users too.</remarks>
+    /// <param name="s">Severity.</param>
+    /// <param name="size">Edge length in pixels.</param>
+    /// <returns>A new bitmap; the caller owns (and should dispose) it.</returns>
     public static Bitmap SeverityIcon(Severity s, int size)
     {
         var bmp = new Bitmap(size, size);
@@ -57,6 +68,7 @@ internal static class Art
             }
             default:
             {
+                // regular octagon (stop sign); rotated by 22.5 degrees so it has flat top and bottom edges
                 var pts = Enumerable.Range(0, 8).Select(i =>
                 {
                     double a = Math.PI / 8 + i * Math.PI / 4;
@@ -66,15 +78,18 @@ internal static class Art
                 break;
             }
         }
+        // dark glyph on yellow, white elsewhere (white on yellow would be unreadable)
         var textColor = s == Severity.Medium ? Color.FromArgb(0x33, 0x2B, 0x00) : Color.White;
         using var font = new Font("Segoe UI", size * (s == Severity.High ? 0.42f : 0.52f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var tb = new SolidBrush(textColor);
+        // the triangle's visual center is lower than the bitmap center - shift the "!" down for it
         var rect = new RectangleF(0, s == Severity.High ? size * 0.12f : 0, size, size);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.DrawString(glyph, font, tb, rect, sf);
         return bmp;
     }
 
+    /// <summary>Path of a polygon. Note: <paramref name="r"/> (corner radius) is currently ignored - the corners stay sharp.</summary>
     private static GraphicsPath RoundedPolygon(PointF[] pts, float r)
     {
         var path = new GraphicsPath();
@@ -83,6 +98,9 @@ internal static class Art
     }
 
     /// <summary>Speech bubble with a status dot: green online, yellow waiting, red offline / rejected, gray connecting.</summary>
+    /// <param name="state">Connection state, selects the dot color.</param>
+    /// <param name="unread">Number of open popups; when &gt; 0 the dot turns orange regardless of the state.</param>
+    /// <returns>A new icon that owns its own handle; the caller disposes it (see TrayApp.UpdateIcon).</returns>
     public static Icon TrayIcon(ConnState state, int unread)
     {
         int size = 32;
@@ -109,11 +127,13 @@ internal static class Art
             g.FillEllipse(db, 18, 18, 13, 13);
             g.DrawEllipse(ring, 18, 18, 13, 13);
         }
+        // Icon.FromHandle does not own the HICON: clone it into an icon that owns its data, then free the handle
         var h = bmp.GetHicon();
         try { return (Icon)Icon.FromHandle(h).Clone(); }
         finally { DestroyIcon(h); }
     }
 
+    /// <summary>Rounded rectangle with a small tail at the lower left (speech bubble).</summary>
     private static GraphicsPath Bubble(RectangleF r, float rad)
     {
         var p = new GraphicsPath();

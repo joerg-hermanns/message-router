@@ -141,6 +141,12 @@ public sealed class ReportTests : IDisposable
         Assert.False(svc.IsDue(Day.AddHours(23)));
         Assert.True(svc.IsDue(Day.AddDays(1).AddHours(7.1)));
 
+        // moving the time to later the same day does not send a second report today
+        svc.Configure(true, "20:00", "report@x.de");
+        Assert.False(svc.IsDue(Day.AddHours(21)));
+        Assert.True(svc.IsDue(Day.AddDays(1).AddHours(20.1)));
+        svc.Configure(true, "07:00", "report@x.de");
+
         // the next report covers the time since the last one
         Assert.Equal((Day.AddHours(7.7), Day.AddDays(1).AddHours(7.1)), svc.NextPeriod(Day.AddDays(1).AddHours(7.1)));
 

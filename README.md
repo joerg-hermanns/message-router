@@ -25,6 +25,9 @@ confirmation are recorded per client. Messages are sent with a separate command 
 [MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Daily report](#daily-report) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
+How it works inside – architecture, trust model, the UDP protocol byte by byte, delivery engine, storage and
+known limits – is described in the **[system documentation](docs/SYSTEM.md)**.
+
 ## Components
 
 | File | Purpose |
@@ -647,7 +650,7 @@ The mail has an HTML and a plain-text version; the subject says at once whether 
 *Preview* shows the report of the last 24 hours / 3 days / 7 days in the web admin; *Send report now* mails it at
 once (to the recipients in the form, else the configured ones). A failed scheduled report is tried again every
 30 minutes and shown in the web admin. Logons, updates and web admin changes come from `server.log` – with
-`"logLevel"` above `INFO` they are missing (the report says so), and only as far back as the kept log files reach.
+the log level (`logging.level`) above `INFO` they are missing (the report says so), and only as far back as the kept log files reach.
 
 ## Client update
 
@@ -756,6 +759,9 @@ on first use means the very first contact should happen in your own network (or 
 messages larger than the MTU are fragmented by IP – fine in normal LANs.
 
 ## Protocol
+
+A short overview; the full description (byte layout, key derivation, all message types, sequence diagrams) is in
+[docs/SYSTEM.md](docs/SYSTEM.md#3-the-udp-protocol).
 
 UDP, default port 47800. Packets start with `MRT1`, a kind and a direction byte:
 

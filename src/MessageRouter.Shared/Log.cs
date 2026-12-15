@@ -1,14 +1,22 @@
 using System.Text;
 
+// Log.cs - minimal logging abstraction used by every component: ILog (implemented by FileLog and NullLog) plus
+// extension methods Debug / Info / Warn / Error. The server, client and sender each create one FileLog; shared code
+// such as ServerLink receives an ILog and logs protocol details at Debug level.
+
 namespace MessageRouter.Shared;
 
+/// <summary>Log levels in ascending order of importance (compared with &lt; against <see cref="FileLog.MinLevel"/>).</summary>
 public enum LogLevel { Debug, Info, Warning, Error }
 
+/// <summary>A log sink. Implementations must be thread-safe: they are called from receive loops and timers.</summary>
 public interface ILog
 {
+    /// <summary>Writes one log entry (the text may contain any characters; <see cref="FileLog"/> makes it ASCII).</summary>
     void Write(LogLevel level, string text);
 }
 
+/// <summary>Shorthands for <see cref="ILog.Write"/> per level.</summary>
 public static class LogExt
 {
     public static void Debug(this ILog l, string t) => l.Write(LogLevel.Debug, t);
@@ -28,10 +36,21 @@ public sealed class FileLog : ILog
     private readonly long _maxBytes;
     private readonly int _keep;
     private readonly object _lock = new();
+    /// <summary>Entries below this level are discarded (can be changed at run time, e.g. "debug" switched on).</summary>
     public LogLevel MinLevel { get; set; }
+    /// <summary>Also write every line to the console (server command line / foreground mode).</summary>
     public bool Console { get; set; }
+    /// <summary>
+    /// Raised after each written entry with the ASCII-cleaned text (without time stamp) - e.g. for a live log view.
+    /// Raised outside the lock, on the caller's thread.
+    /// </summary>
     public event Action<LogLevel, string>? Written;
 
+    /// <param name="path">Log file; null = no file (console / <see cref="Written"/> only). Its folder is created.</param>
+    /// <param name="min">Initial <see cref="MinLevel"/>.</param>
+    /// <param name="maxBytes">Size at which the file is rotated; 0 or less = never rotate.</param>
+    /// <param name="keep">Number of old files kept (file.log.1 ... file.log.keep).</param>
+    /// <param name="console">Initial <see cref="Console"/>.</param>
     public FileLog(string? path, LogLevel min = LogLevel.Info, long maxBytes = 5 * 1024 * 1024, int keep = 5, bool console = false)
     {
         _path = path;
@@ -42,6 +61,10 @@ public sealed class FileLog : ILog
         if (path != null) Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
     }
 
+    /// <summary>
+    /// Writes one line "yyyy-MM-dd HH:mm:ss LEVEL text" (local time). File errors (locked, no access) are swallowed:
+    /// logging must never break the program.
+    /// </summary>
     public void Write(LogLevel level, string text)
     {
         if (level < MinLevel) return;
@@ -64,6 +87,7 @@ public sealed class FileLog : ILog
         Written?.Invoke(level, text);
     }
 
+    /// <summary>Fixed-width (5 characters) level label, so the text columns line up.</summary>
     private static string Label(LogLevel l) => l switch
     {
         LogLevel.Debug => "DEBUG",
@@ -72,6 +96,10 @@ public sealed class FileLog : ILog
         _ => "ERROR",
     };
 
+    /// <summary>
+    /// When the file reached the size limit: shifts file.log.(n-1) -&gt; file.log.n down to file.log -&gt; file.log.1,
+    /// dropping the oldest. Called under the lock before each write.
+    /// </summary>
     private void Rotate()
     {
         if (_maxBytes <= 0 || _path == null) return;
@@ -89,6 +117,7 @@ public sealed class FileLog : ILog
     }
 }
 
+/// <summary>Discards everything; the default when no log is passed in.</summary>
 public sealed class NullLog : ILog
 {
     public static readonly NullLog Instance = new();
