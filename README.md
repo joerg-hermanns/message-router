@@ -179,7 +179,7 @@ end of `install-server.ps1` and in `server.log`).
 |---|---|
 | Overview | waiting approvals, users and clients online, messages of the last 24 h, server key fingerprint, certificate |
 | Approvals | approve / reject / delete clients and senders (with key fingerprint, computer, Windows user, last address) |
-| Clients online | who is online on which computer since when, addresses, last report |
+| Clients online | who is online on which computer since when, the address and port the client talks from (all addresses of the computer: hover over or click the (i)), version, last report; optionally refreshing every 5 s |
 | Messages | history; per message the text and the state of every recipient and client (received, confirmed, timeout) |
 | Send message | to UPNs and @groups, title, multi-line text, severity, display time – the sender appears as `web:DOMAIN\user` |
 | Groups | create, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |

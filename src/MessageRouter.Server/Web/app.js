@@ -180,17 +180,25 @@ pages.online = async () => {
     onchange: e => sessionStorage.setItem('sesAuto', e.target.checked ? '1' : '') });
   const count = h('span', { class: 'muted' });
   const body = h('tbody', {});
-  // user and computer stay on one line; only the address list wraps – between addresses, never inside one
-  // (a long IPv6 address may break after a colon)
-  const addr = a => h('span', { class: 'addr' }, (a.match(/:/g) || []).length < 2 ? a : a.split(':').flatMap((p, i) => i ? [':', h('wbr'), p] : [p]));
+  // the address the client talks from (IP:port as the server sees it); the addresses the client reports
+  // for itself only on hover over the (i), or with a click on it
+  const openAddr = new Set();   // lists opened with (i) stay open across refreshes
+  const addrCell = s => {
+    const own = s.addresses || [];
+    const shown = s.observed || (own.length ? `${own[0]}:${s.port}` : '–');
+    const tip = own.length ? 'Addresses of the computer:\n' + own.join('\n') + `\n\nListening port: ${s.port}` : `Listening port: ${s.port}`;
+    const list = h('div', { class: 'addrlist muted', hidden: !openAddr.has(s.instanceId) }, own.map(a => h('div', {}, a.split(':').flatMap((p, i) => i ? [':', h('wbr'), p] : [p]))));   // IPv6 may break after a colon
+    const info = h('button', { type: 'button', class: 'info', title: tip, 'aria-label': 'all addresses',
+      onclick: () => { list.hidden = !list.hidden; if (list.hidden) openAddr.delete(s.instanceId); else openAddr.add(s.instanceId); } }, 'i');
+    return h('td', { class: 'mono small' }, h('span', { class: 'nowrap' }, shown, ' ', info), list);
+  };
   const load = async () => {
     const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
     count.textContent = `${list.length} client(s)`;
     body.replaceChildren(...(list.length ? list.map(s => h('tr', {},
       all ? h('td', {}, st(s.online ? 'online' : 'offline')) : null,
       h('td', { class: 'nowrap' }, s.upn), h('td', { class: 'nowrap' }, s.machine),
-      h('td', { class: 'mono small addrs' }, (s.addresses || []).map(addr),
-        s.observed ? h('div', { class: 'muted' }, 'seen from ', addr(s.observed)) : h('div', { class: 'muted' }, 'port ' + s.port)),
+      addrCell(s),
       h('td', { class: 'nowrap' }, s.version),
       h('td', {}, h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(0, 10)), ' ', h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(11))),
       h('td', { class: 'nowrap' }, ago(s.lastSeen))))
@@ -207,7 +215,7 @@ pages.online = async () => {
       h('label', {}, h('input', { type: 'checkbox', checked: all, onchange: e => { sessionStorage.setItem('sesAll', e.target.checked ? '1' : ''); route(); } }), ' show offline clients too'),
       h('label', {}, auto, ' refresh automatically (5 s)'),
       h('span', { class: 'grow' }), count, h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
-    table([all ? '' : null, 'User (UPN)', 'Computer', 'Addresses', 'Version', 'Online since', 'Last report'].filter(x => x !== null), body));
+    table([all ? '' : null, 'User (UPN)', 'Computer', 'Address', 'Version', 'Online since', 'Last report'].filter(x => x !== null), body));
   await load();
 };
 
