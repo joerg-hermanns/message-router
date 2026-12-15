@@ -40,6 +40,10 @@ public sealed class ClientCore : IDisposable
     public Updater Updater { get; }
     /// <summary>The server in use (from DNS or the configuration).</summary>
     public ServerLocator Locator { get; }
+    /// <summary>"Send logfile to support": mail account from the server, kept encrypted.</summary>
+    public SupportMailClient SupportMail { get; }
+    /// <summary>Raised on the UI thread when the support mail account arrived or was removed.</summary>
+    public event Action? SupportMailChanged;
     public event Action? RightsChanged;
     public event Action? StateChanged;
     public event Action<HistoryEntry>? MessageArrived;
@@ -56,6 +60,7 @@ public sealed class ClientCore : IDisposable
         SoundFile = FindLocalSound();
         Updater = new Updater(cfg, log, ui);
         Locator = new ServerLocator(cfg, log);
+        SupportMail = new SupportMailClient(cfg, log);
     }
 
     public void Start()
@@ -131,6 +136,7 @@ public sealed class ClientCore : IDisposable
                         await FlushOutbox(ct);
                         await SyncSound(status, ct);
                         await SyncRights(status, ct);
+                        await SyncSupportMail(status, ct);
                         Updater.Offer(status, () => _link, ct);
                         break;
                     case RegStatus.Pending:
@@ -298,6 +304,20 @@ public sealed class ClientCore : IDisposable
             _log.Info(Rights is null ? "Sending from the client: not allowed"
                                      : $"Sending from the client allowed to {string.Join(", ", r.Groups.Select(g => "@" + g.Name))}");
             _ui.Post(_ => RightsChanged?.Invoke(), null);
+        }
+        catch (TimeoutException) { }        // next heartbeat
+        catch (ServerErrorException) { }    // older server
+    }
+
+    private async Task SyncSupportMail(StatusMsg st, CancellationToken ct)
+    {
+        if (st.SupportMail == SupportMail.Hash) return;
+        try
+        {
+            SupportMailMsg r = st.SupportMail is null || _link is null
+                ? new SupportMailMsg()
+                : await _link.RequestAsync<SupportMailMsg>(new SupportMailGetMsg(), ct: ct);
+            if (SupportMail.Set(r.Settings, r.Hash)) _ui.Post(_ => SupportMailChanged?.Invoke(), null);
         }
         catch (TimeoutException) { }        // next heartbeat
         catch (ServerErrorException) { }    // older server

@@ -509,6 +509,57 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true, deleted });
         });
 
+        // -------------------------------------------------------------------------- support mail ("Send logfile to support")
+        api.MapGet("/settings/supportmail", () =>
+        {
+            var m = _h.Server.SupportMail.Current;
+            return Ok(new
+            {
+                configured = m != null,
+                host = m?.Host ?? "", port = m?.Port ?? 587, security = m?.Security ?? SupportMailSettings.SecurityStartTls,
+                user = m?.User ?? "", hasPassword = !string.IsNullOrEmpty(m?.Password),
+                from = m?.From ?? "", to = m?.To ?? "",
+            });
+        });
+
+        api.MapPut("/settings/supportmail", (HttpContext ctx, SupportMailRequest req) =>
+        {
+            var (s, error) = SupportMailFrom(req);
+            if (s is null) return Bad(error!);
+            _h.Server.SupportMail.Save(s);
+            Audit(ctx, $"set the support mail: {s.Host}:{s.Port} {s.Security}, user {(string.IsNullOrEmpty(s.User) ? "-" : s.User)}, from {s.From} to {s.To}");
+            return Ok(new { ok = true });
+        });
+
+        api.MapDelete("/settings/supportmail", (HttpContext ctx) =>
+        {
+            _h.Server.SupportMail.Clear();
+            Audit(ctx, "removed the support mail settings");
+            return Ok(new { ok = true });
+        });
+
+        // sends a test mail from the server with the values of the form (not saved); a missing password = the saved one
+        api.MapPost("/settings/supportmail/test", async (HttpContext ctx, SupportMailRequest req) =>
+        {
+            var (s, error) = SupportMailFrom(req);
+            if (s is null) return Bad(error!);
+            var zip = new MemoryStream();
+            using (var z = new System.IO.Compression.ZipArchive(zip, System.IO.Compression.ZipArchiveMode.Create, true))
+            using (var w = new StreamWriter(z.CreateEntry("test.log").Open()))
+                w.Write($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} INFO  Test of the support mail from the web admin ({User(ctx)})\r\n");
+            try
+            {
+                await SmtpSender.SendAsync(s, $"Message Router: test of the support mail ({Identity.Machine})",
+                    $"Test mail from the Message Router web admin on {Identity.Machine}, sent by {User(ctx)} at {DateTime.Now:yyyy-MM-dd HH:mm:ss}.\n\n" +
+                    "Clients send their log file (zipped) to this address with \"Send logfile to support\" in the About window.",
+                    [new MailAttachment("test-log.zip", zip.ToArray())], ctx.RequestAborted, timeout: TimeSpan.FromSeconds(40));
+            }
+            catch (SmtpFailedException ex) { Audit(ctx, $"support mail test to {s.To} failed: {ex.Message}"); return Bad(ex.Message, 502); }
+            catch (IOException ex) { Audit(ctx, $"support mail test to {s.To} failed: {ex.Message}"); return Bad(ex.Message, 502); }
+            Audit(ctx, $"support mail test sent to {s.To} via {s.Host}:{s.Port}");
+            return Ok(new { ok = true });
+        });
+
         api.MapGet("/config", () => Ok(new { text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson, path = _cfg.ConfigFile }));
 
         api.MapPut("/config", (HttpContext ctx, ConfigRequest req) =>
@@ -882,6 +933,36 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     public sealed class InactiveRequest { public int? Days { get; set; } }
+
+    public sealed class SupportMailRequest
+    {
+        public string? Host { get; set; }
+        public int? Port { get; set; }
+        public string? Security { get; set; }
+        public string? User { get; set; }
+        /// <summary>Null or empty: keep the saved password (it is never sent to the browser).</summary>
+        public string? Password { get; set; }
+        public bool ClearPassword { get; set; }
+        public string? From { get; set; }
+        public string? To { get; set; }
+    }
+
+    private (SupportMailSettings? Settings, string? Error) SupportMailFrom(SupportMailRequest r)
+    {
+        var saved = _h.Server.SupportMail.Current;
+        var user = (r.User ?? "").Trim();
+        var s = new SupportMailSettings
+        {
+            Host = (r.Host ?? "").Trim(),
+            Port = r.Port ?? 0,
+            Security = (r.Security ?? "").Trim().ToLowerInvariant(),
+            User = user.Length == 0 ? null : user,
+            Password = user.Length == 0 || r.ClearPassword ? null : !string.IsNullOrEmpty(r.Password) ? r.Password : saved?.Password,
+            From = (r.From ?? "").Trim(),
+            To = string.Join(", ", SupportMailSettings.SplitAddresses(r.To)),
+        };
+        return s.Validate() is { } e ? (null, e) : (s, null);
+    }
 
     public sealed class SendRightsRequest { public List<SendRuleDto>? Rules { get; set; } }
 

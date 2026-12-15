@@ -581,6 +581,43 @@ pages.settings = async () => {
     route();
   }, e.target) }, 'Save');
 
+  // mail account for "Send logfile to support" in the client's About window
+  const sm = await api('GET', '/settings/supportmail');
+  const defPort = { starttls: 587, ssl: 465, none: 25 };
+  const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com', style: 'width:100%;box-sizing:border-box' });
+  const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port, style: 'width:100%;box-sizing:border-box' });
+  const mSec = h('select', {},
+    h('option', { value: 'starttls' }, 'STARTTLS (usually port 587)'),
+    h('option', { value: 'ssl' }, 'SSL/TLS from the start (usually port 465)'),
+    h('option', { value: 'none' }, 'none – unencrypted (port 25)'));
+  mSec.value = sm.security;
+  mSec.addEventListener('change', () => { if (Object.values(defPort).includes(parseInt(mPort.value, 10))) mPort.value = defPort[mSec.value]; });
+  const mUser = h('input', { value: sm.user, autocomplete: 'off', placeholder: 'empty = no login', style: 'width:100%;box-sizing:border-box' });
+  const mPass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: sm.hasPassword ? 'saved – empty = keep it' : '', style: 'width:100%;box-sizing:border-box' });
+  const mFrom = h('input', { value: sm.from, placeholder: 'messagerouter@example.com', style: 'width:100%;box-sizing:border-box' });
+  const mTo = h('input', { value: sm.to, placeholder: 'support@example.com, second@example.com', style: 'width:100%;box-sizing:border-box' });
+  const mResult = h('div', {});
+  const mailBody = () => ({ host: mHost.value, port: parseInt(mPort.value, 10) || 0, security: mSec.value,
+    user: mUser.value, password: mPass.value, from: mFrom.value, to: mTo.value });
+  const mField = (label, el, hint, wide) => h('label', { class: 'field', style: wide ? 'max-width:660px;flex:2' : null }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
+  const mSave = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/settings/supportmail', mailBody());
+    toast('Saved – clients get the settings with their next report (within a minute)'); route();
+  }, e.target) }, 'Save');
+  const mTest = h('button', { onclick: e => guarded(async () => {
+    mResult.replaceChildren(h('div', { class: 'notice info' }, 'Sending a test mail from the server …'));
+    try {
+      await api('POST', '/settings/supportmail/test', mailBody());
+      mResult.replaceChildren(h('div', { class: 'notice info' }, `Test mail sent to ${mTo.value} (with a small zip attached). Check that it arrived.`));
+    } catch (err) {
+      mResult.replaceChildren(h('div', { class: 'notice bad' }, 'Test failed: ' + err.message));
+    }
+  }, e.target) }, 'Send test mail');
+  const mRemove = sm.configured ? h('button', { class: 'danger', onclick: e => guarded(async () => {
+    if (!confirm('Remove the support mail settings? The clients remove their copy and hide "Send logfile to support".')) return;
+    await api('DELETE', '/settings/supportmail'); toast('removed'); route();
+  }, e.target) }, 'Remove') : null;
+
   render(h('h1', {}, 'Settings'),
     h('h2', {}, 'Inactive clients'),
     h('div', { class: 'panel' },
@@ -588,6 +625,19 @@ pages.settings = async () => {
       h('div', { class: 'small muted' }, '0 = never. Checked every hour; a deleted client registers again as a new client and needs a new approval. ',
         'Stored as inactiveClientDays in server.json; applies without a restart.'),
       preview),
+    h('h2', {}, 'Send logfile to support'),
+    h('div', { class: 'panel' },
+      h('div', { class: 'small muted', style: 'margin-bottom:10px' },
+        sm.configured ? 'Set. ' : 'Not set – the clients show no "Send logfile to support" button. ',
+        'Clients send their client.log (zipped) with this mail account to the recipients – button in the About window. ',
+        'The settings, password included, are stored encrypted on the server and on the clients (DPAPI). ',
+        'Every approved client receives the password: use a mailbox that may only send.'),
+      h('div', { class: 'row' }, mField('SMTP server', mHost), mField('Port', mPort, null), mField('Security', mSec)),
+      h('div', { class: 'row' }, mField('User name', mUser), mField('Password', mPass, sm.hasPassword ? 'a password is saved' : null)),
+      h('div', { class: 'row' }, mField('Sender (From)', mFrom), mField('Recipient(s) of the support mail', mTo, 'several: separated by commas', true)),
+      h('div', { class: 'toolbar', style: 'margin-top:10px' }, mSave, mTest, mRemove),
+      h('div', { class: 'small muted' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
+      mResult),
     h('h2', {}, 'Client update'),
     h('div', { class: 'panel' },
       upd.version

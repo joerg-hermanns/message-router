@@ -22,7 +22,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 ## Components
@@ -132,6 +132,7 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\server.key` | private key of the server (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
 | `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
+| `C:\ProgramData\MessageRouter\support-mail.dat` | mail account for *Send logfile to support* (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\firewall.txt` | names of the firewall rules the server created (to remove them after a port change) |
 | `C:\ProgramData\MessageRouter\server.log` | log (rotating) |
@@ -185,7 +186,7 @@ end of `install-server.ps1` and in `server.log`).
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
-| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound |
+| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support) |
 | Log | the end of `server.log`, optionally refreshing |
 
 **Who may use it – three checks:**
@@ -310,7 +311,8 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
 - **Tray menu**: status, *Send message …* (only for users allowed to, see [Sending from the client](#sending-from-the-client)), *Message history* (all received messages), *About* (UPN, port, addresses, key
   fingerprints; *Show logs* opens `client.log` live – new lines appear within a second, *Follow* keeps the view at the
-  end, *Open folder* shows the file in Explorer), *Reconnect*, *Start with Windows*, *Exit*.
+  end, *Open folder* shows the file in Explorer; *Send logfile to support* mails it zipped, see
+  [Send logfile to support](#send-logfile-to-support)), *Reconnect*, *Start with Windows*, *Exit*.
 - **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
   autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
   This is a lock for the menu, not a security boundary: the user owns the process and can still end it in Task
@@ -601,6 +603,31 @@ CRITICAL messages play an alarm sound in a loop while the pop-up is open. The so
 
 Clients compare the SHA-256 of their copy with the server's at every logon and download it only if it changed.
 
+## Send logfile to support
+
+With a mail account set in the web admin (*Settings → Send logfile to support*), the client's About window shows
+*Send logfile to support*: it zips `client.log` (and `client.log.1`) and mails it to the support address, with the
+About information (version, user, computer, server, connection) in the mail text.
+
+| Setting | |
+|---|---|
+| SMTP server, port | e.g. `smtp.example.com`, 587 |
+| Security | *STARTTLS* (usually port 587), *SSL/TLS* from the start (usually 465) or *none* (port 25, internal relays only). The server certificate must be valid. |
+| User name, password | empty user = no login (relay); the password is never shown again – leave it empty to keep it |
+| Sender (From) | the sender address of the mails |
+| Recipient(s) | one or more addresses, separated by commas |
+
+*Send test mail* sends from the server with the values of the form (also before saving) and shows the mail server's
+answer when it fails. *Remove* takes the account away; the clients then hide the button.
+
+The server keeps the settings encrypted in `support-mail.dat` (DPAPI, machine). Approved clients get them through the
+encrypted channel when they change and keep a copy in `client.json` (`"supportMail"`, encrypted with DPAPI for the
+user – no other user or computer can read it), so sending also works while the server is unreachable. If sending
+fails, the user only sees *Unable to send now, please try again later*; the reason is in `client.log`.
+
+**Every approved client receives the password.** Use a mailbox that may only send (no mailbox access, ideally only to
+the support address), not a personal account.
+
 ## Client update
 
 The server keeps the newest client in its **update folder** (`C:\ProgramData\MessageRouter\update\MessageRouter.exe`).
@@ -696,6 +723,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **Client side** | Clients only show messages that decrypt with their own server key; links open only for `http(s)`; text is rendered, never executed. |
 | **Server from DNS** | DNS (SRV / TXT) only gives the address; the client still checks the server key it remembers (or `serverFingerprint`), so a forged record leads to *Server key mismatch*, not to another server. |
 | **Client update** | Only via the encrypted channel of the trusted server, and only with a valid release signature (ECDSA P-256, public key built into the client, private key never on the server). Size, SHA-256, program name and a higher version are checked before the client replaces itself. |
+| **Support mail** | The SMTP account reaches only approved clients, through the encrypted channel; stored with DPAPI on server (machine) and client (user). A user can still read it in memory of their own process – use a send-only mailbox. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
 | **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |
 

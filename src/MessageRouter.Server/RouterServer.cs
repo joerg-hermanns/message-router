@@ -38,6 +38,7 @@ public sealed class RouterServer : IDisposable
     public int InactiveClientDays { get; set; }
     public SoundStore Sound => _sound;
     public UpdateStore Update => _update;
+    public SupportMailStore SupportMail { get; }
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
     {
@@ -50,6 +51,7 @@ public sealed class RouterServer : IDisposable
         InactiveClientDays = cfg.InactiveClientDays;
         _sound = new SoundStore(cfg.SoundDir);
         _update = new UpdateStore(cfg.UpdateDir, log);
+        SupportMail = new SupportMailStore(cfg.DataDir, log);
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -236,6 +238,7 @@ public sealed class RouterServer : IDisposable
             UpdateHash = upd?.Hash,
             UpdateSize = upd?.Data.Length ?? 0,
             UpdateSignature = upd?.Signature,
+            SupportMail = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? this.SupportMail.Hash : null,
             UpdateSpreadSeconds = upd is null ? 0 : _cfg.ClientUpdateSpreadMinutes * 60,
             SendRights = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved
                 ? _rights.For(reg.Identity, KnownUpnsCached()).Hash is { Length: > 0 } h ? h : null
@@ -326,6 +329,10 @@ public sealed class RouterServer : IDisposable
 
             case RightsGetMsg when approved && c.Reg.Kind == Kinds.Client:
                 Answer(c, OnRightsGet(c));
+                break;
+
+            case SupportMailGetMsg when approved && c.Reg.Kind == Kinds.Client:
+                Answer(c, new SupportMailMsg { Settings = SupportMail.Current, Hash = SupportMail.Hash });
                 break;
 
             case QueryMsg q:

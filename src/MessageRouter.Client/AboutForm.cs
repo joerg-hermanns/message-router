@@ -11,7 +11,7 @@ internal sealed class AboutForm : Form
     public sealed record Row(string Label, string Value, bool Mono = false);
     public sealed record Section(string Title, IReadOnlyList<Row> Rows);
 
-    public AboutForm(string version, IReadOnlyList<Section> sections, Action? showLogs = null)
+    public AboutForm(string version, IReadOnlyList<Section> sections, Action? showLogs = null, Func<Task<bool>>? sendLogs = null)
     {
         Text = "Message Router – About";
         Font = new Font("Segoe UI", 9f);
@@ -76,10 +76,26 @@ internal sealed class AboutForm : Form
         ok.Click += (_, _) => Close();
         var logs = new Button { Text = "Show logs", AutoSize = true, Margin = new Padding(0, 0, 8, 0), Visible = showLogs != null };
         logs.Click += (_, _) => showLogs?.Invoke();
+        // "Send logfile to support": only when the server gave a mail account; errors only as a short note (details in client.log)
+        var send = new Button { Text = "Send logfile to support", AutoSize = true, Margin = new Padding(0, 0, 8, 0), Visible = sendLogs != null };
+        send.Click += async (_, _) =>
+        {
+            send.Enabled = false;
+            send.Text = "Sending …";
+            bool ok = false;
+            try { ok = await sendLogs!(); }
+            catch (Exception) { ok = false; }
+            if (IsDisposed) return;
+            send.Text = "Send logfile to support";
+            send.Enabled = true;
+            if (ok) MessageBox.Show(this, "The log file was sent to support.", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else MessageBox.Show(this, "Unable to send now, please try again later.", "Message Router", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        };
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 16, 0, 0) };
         buttons.Controls.Add(ok);
         buttons.Controls.Add(copy);
         buttons.Controls.Add(logs);
+        buttons.Controls.Add(send);
         grid.Controls.Add(buttons, 0, row);
         grid.SetColumnSpan(buttons, 2);
 

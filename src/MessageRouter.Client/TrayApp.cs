@@ -256,8 +256,22 @@ internal sealed class TrayApp : ApplicationContext
                 new("Data folder", _cfg.DataDir),
             ]),
         };
-        _about = new AboutForm(AppInfo.Version, sections, ShowLogs);
+        _about = new AboutForm(AppInfo.Version, sections, ShowLogs, _core.SupportMail.Available ? () => SendLogs(sections) : null);
         _about.Show();
+    }
+
+    /// <summary>About → "Send logfile to support": the About values go into the mail text.</summary>
+    private Task<bool> SendLogs(IReadOnlyList<AboutForm.Section> sections)
+    {
+        var sb = new System.Text.StringBuilder($"Message Router {AppInfo.Version}\n");
+        foreach (var s in sections)
+        {
+            sb.Append('\n').Append(s.Title).Append('\n');
+            foreach (var r in s.Rows) sb.Append($"  {r.Label + ":",-18} {r.Value.Replace("\n", "\n" + new string(' ', 21))}\n");
+        }
+        sb.Append($"\nSent at {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n");
+        var (upn, machine, text) = (_core.Upn, _core.Machine, sb.ToString());
+        return Task.Run(() => _core.SupportMail.SendAsync(upn, machine, text, CancellationToken.None));   // zipping and SMTP off the UI thread
     }
 
     private LogViewerForm? _logs;

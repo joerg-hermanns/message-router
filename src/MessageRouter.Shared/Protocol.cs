@@ -82,6 +82,8 @@ public static class RegStatus
 [JsonDerivedType(typeof(RightsMsg), "rights")]
 [JsonDerivedType(typeof(UpdateGetMsg), "updateGet")]
 [JsonDerivedType(typeof(UpdateChunkMsg), "updateChunk")]
+[JsonDerivedType(typeof(SupportMailGetMsg), "supportMailGet")]
+[JsonDerivedType(typeof(SupportMailMsg), "supportMail")]
 public abstract class ProtoMsg
 {
     public string Id { get; set; } = Protocol.NewId();
@@ -136,6 +138,8 @@ public sealed class StatusMsg : ProtoMsg
     public int UpdateSize { get; set; }
     /// <summary>Release signature of the update (MessageRouter.exe.sig); clients install only a validly signed one.</summary>
     public string? UpdateSignature { get; set; }
+    /// <summary>Clients: hash of the support mail settings ("Send logfile to support"); changes → supportMailGet. Null: none set.</summary>
+    public string? SupportMail { get; set; }
     /// <summary>Clients wait a random time up to this before they download, so not all load at once.</summary>
     public int UpdateSpreadSeconds { get; set; }
 }
@@ -262,6 +266,16 @@ public sealed class QueryResultMsg : ProtoMsg
 
 /// <summary>Client → server: which groups / users may the logged-on user send to?</summary>
 public sealed class RightsGetMsg : ProtoMsg;
+
+/// <summary>Client asks for the support mail account (only approved clients get it).</summary>
+public sealed class SupportMailGetMsg : ProtoMsg;
+
+public sealed class SupportMailMsg : ProtoMsg
+{
+    /// <summary>Null: no support mail set on the server.</summary>
+    public SupportMailSettings? Settings { get; set; }
+    public string? Hash { get; set; }
+}
 
 public sealed class RightsMsg : ProtoMsg
 {
