@@ -11,7 +11,7 @@ internal sealed class AboutForm : Form
     public sealed record Row(string Label, string Value, bool Mono = false);
     public sealed record Section(string Title, IReadOnlyList<Row> Rows);
 
-    public AboutForm(string version, IReadOnlyList<Section> sections)
+    public AboutForm(string version, IReadOnlyList<Section> sections, Action? showLogs = null)
     {
         Text = "Message Router – About";
         Font = new Font("Segoe UI", 9f);
@@ -74,9 +74,12 @@ internal sealed class AboutForm : Form
         // the window is shown modeless (Show), so DialogResult would not close it – close explicitly
         var ok = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(80, 0), Margin = Padding.Empty };
         ok.Click += (_, _) => Close();
+        var logs = new Button { Text = "Show logs", AutoSize = true, Margin = new Padding(0, 0, 8, 0), Visible = showLogs != null };
+        logs.Click += (_, _) => showLogs?.Invoke();
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 16, 0, 0) };
         buttons.Controls.Add(ok);
         buttons.Controls.Add(copy);
+        buttons.Controls.Add(logs);
         grid.Controls.Add(buttons, 0, row);
         grid.SetColumnSpan(buttons, 2);
 

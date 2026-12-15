@@ -309,7 +309,8 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   (`IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`), so it does not disappear in the `^` overflow.
   Turn off with `"pinTrayIcon": false`. Windows 10 has no such setting.
 - **Tray menu**: status, *Send message …* (only for users allowed to, see [Sending from the client](#sending-from-the-client)), *Message history* (all received messages), *About* (UPN, port, addresses, key
-  fingerprints), *Reconnect*, *Start with Windows*, *Exit*.
+  fingerprints; *Show logs* opens `client.log` live – new lines appear within a second, *Follow* keeps the view at the
+  end, *Open folder* shows the file in Explorer), *Reconnect*, *Start with Windows*, *Exit*.
 - **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
   autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
   This is a lock for the menu, not a security boundary: the user owns the process and can still end it in Task

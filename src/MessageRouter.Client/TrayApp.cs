@@ -256,8 +256,23 @@ internal sealed class TrayApp : ApplicationContext
                 new("Data folder", _cfg.DataDir),
             ]),
         };
-        _about = new AboutForm(AppInfo.Version, sections);
+        _about = new AboutForm(AppInfo.Version, sections, ShowLogs);
         _about.Show();
+    }
+
+    private LogViewerForm? _logs;
+
+    /// <summary>About → "Show logs": client.log, live (one window; a second click brings it to the front).</summary>
+    private void ShowLogs()
+    {
+        if (_logs is { IsDisposed: false })
+        {
+            if (_logs.WindowState == FormWindowState.Minimized) _logs.WindowState = FormWindowState.Normal;
+            _logs.Activate();
+            return;
+        }
+        _logs = new LogViewerForm(_cfg.LogFile);
+        _logs.Show();
     }
 
     private static bool AutostartEnabled()
