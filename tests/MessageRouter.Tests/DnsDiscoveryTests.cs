@@ -81,7 +81,62 @@ public sealed class DnsDiscoveryTests : IDisposable
         Assert.Null(DnsDiscovery.Find(dns, Domains));
     }
 
+    [Fact]
+    public void UnusableRecordsAreReported()
+    {
+        var dns = new FakeDns();
+        // as found in a real zone: the port typed into the weight field
+        dns.SrvRecords["_mrouter._udp.sub.example.com"] = [new("messagerouter.example.com.", 0, 100, 47800)];
+        dns.SrvRecords["_mrouter._udp.example.com"] = [new(".", 0, 0, 0)];
+        dns.TxtRecords["example.com"] = ["MESSAGEROUTER=", "v=spf1 -all"];
+        var problems = new List<string>();
+        Assert.Null(DnsDiscovery.Find(dns, Domains, problems));
+        Assert.Equal(3, problems.Count);
+        Assert.Contains("SRV _mrouter._udp.sub.example.com -> messagerouter.example.com: port 0 is not valid (priority 100, weight 47800) - port and weight swapped?", problems[0]);
+        Assert.Contains("not available", problems[1]);
+        Assert.Contains("TXT example.com: \"MESSAGEROUTER=\" is not valid", problems[2]);
+        Assert.All(problems, p => Assert.True(p.All(c => c < 0x7F), p));
+    }
+
+    [Fact]
+    public void UsableRecordWinsOverABrokenOne_ButTheBrokenOneIsReported()
+    {
+        var dns = new FakeDns();
+        dns.SrvRecords["_mrouter._udp.example.com"] = [new("bad.example.com", 0, 0, 0), new("good.example.com", 47800, 10, 0)];
+        var problems = new List<string>();
+        Assert.Equal("good.example.com", DnsDiscovery.Find(dns, Domains, problems)!.Host);
+        Assert.Single(problems);
+    }
+
     // ------------------------------------------------------------------------------------- client
+
+    private sealed class ListLog : ILog
+    {
+        public List<(LogLevel Level, string Text)> Lines { get; } = [];
+        public void Write(LogLevel level, string text) => Lines.Add((level, text));
+    }
+
+    [Fact]
+    public void BrokenRecordIsLoggedOnceWithItsReason()
+    {
+        var dns = new FakeDns();
+        dns.SrvRecords["_mrouter._udp.example.com"] = [new("messagerouter.example.com", 0, 100, 47800)];
+        var log = new ListLog();
+        var loc = new ServerLocator(Config(), log, dns, () => Domains);
+        loc.Refresh(TimeSpan.Zero);
+        loc.Refresh(TimeSpan.Zero);
+        var warn = Assert.Single(log.Lines, l => l.Level == LogLevel.Warning);
+        Assert.Contains("port 0 is not valid", warn.Text);
+        Assert.Single(log.Lines, l => l.Text.StartsWith("No server in DNS"));
+        Assert.Equal("configured.example.com", loc.Host);
+
+        // record corrected: used, and said so
+        dns.SrvRecords["_mrouter._udp.example.com"] = [new("messagerouter.example.com", 47800, 0, 0)];
+        Assert.True(loc.Refresh(TimeSpan.Zero));
+        Assert.Contains(log.Lines, l => l.Text == "Server from DNS (SRV _mrouter._udp.example.com): messagerouter.example.com");
+    }
+
+    // ------------------------------------------------------------------------------------- client (configuration)
 
     private ClientConfig Config(params string[] extra)
     {

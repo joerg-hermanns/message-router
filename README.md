@@ -259,6 +259,10 @@ A server found there is used and **written into the user's `client.json`** (`ser
 switch to it within the hour (or when the old one goes down). Without such a record the client uses the server from
 its configuration – after an earlier find the server found then. `client.log` and *About* show where the server
 came from. Off with `"serverFromDns": false`, or with `--server` on the command line.
+A record that names the server but cannot be used – e.g. an SRV record with port 0 (port typed into the weight
+field), target `.` or a TXT value without a server – is reported in `client.log` with the reason (`WARN DNS lookup
+of the server: …`), as is a DNS query that fails. Check a record with `Resolve-DnsName _mrouter._udp.<domain> -Type SRV`:
+`Port` must be the UDP port of the server (47800).
 
 **Moving the server:** install the new server with the **data folder of the old one** (`C:\ProgramData\MessageRouter`:
 database, server key, settings), then change the DNS record. The clients keep checking the server key they

@@ -29,24 +29,44 @@ public static class DnsDiscovery
     public const string SrvPrefix = "_mrouter._udp.";
     public const string TxtKey = "MESSAGEROUTER";
 
-    public static DnsServer? Find(IDnsRecords dns, IEnumerable<string> domains)
+    /// <param name="problems">Gets a reason for every record that names the server but cannot be used (wrong port,
+    /// empty target …) and for DNS queries that failed – for the log, so a wrong record is not silently skipped.</param>
+    public static DnsServer? Find(IDnsRecords dns, IEnumerable<string> domains, ICollection<string>? problems = null)
     {
+        void QueryFailed() { if (dns is WindowsDns { LastError: { } e }) problems?.Add(e); }
+
         foreach (var d in domains)
         {
-            var srv = dns.Srv(SrvPrefix + d)
-                         .Where(r => r.Port is > 0 and < 65536 && !string.IsNullOrWhiteSpace(r.Target) && r.Target.Trim() != ".")
-                         .OrderBy(r => r.Priority).ThenByDescending(r => r.Weight).ThenBy(r => r.Target, StringComparer.OrdinalIgnoreCase)
-                         .FirstOrDefault();
-            if (srv != null) return new DnsServer(srv.Target.Trim().TrimEnd('.').ToLowerInvariant(), srv.Port, $"SRV {SrvPrefix}{d}");
+            var name = SrvPrefix + d;
+            var all = dns.Srv(name);
+            QueryFailed();
+            var usable = new List<SrvRecord>();
+            foreach (var r in all)
+            {
+                var target = (r.Target ?? "").Trim();
+                if (target == ".") problems?.Add($"SRV {name}: target \".\" - the service is marked as not available there");
+                else if (target.Length == 0) problems?.Add($"SRV {name}: no target host");
+                else if (r.Port is <= 0 or > 65535)
+                    problems?.Add($"SRV {name} -> {target.TrimEnd('.')}: port {r.Port} is not valid (priority {r.Priority}, weight {r.Weight})"
+                                  + (r.Port == 0 && r.Weight is > 0 and <= 65535 ? $" - port and weight swapped? The port belongs into the port field, e.g. {Protocol.DefaultPort}" : ""));
+                else usable.Add(r);
+            }
+            var srv = usable.OrderBy(r => r.Priority).ThenByDescending(r => r.Weight).ThenBy(r => r.Target, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            if (srv != null) return new DnsServer(srv.Target.Trim().TrimEnd('.').ToLowerInvariant(), srv.Port, $"SRV {name}");
 
-            foreach (var t in dns.Txt(d))
+            var txt = dns.Txt(d);
+            QueryFailed();
+            foreach (var t in txt)
             {
                 var eq = t.IndexOf('=');
                 if (eq <= 0 || !t[..eq].Trim().Equals(TxtKey, StringComparison.OrdinalIgnoreCase)) continue;
                 var value = t[(eq + 1)..].Trim();
-                if (value.Length == 0 || value.Any(char.IsWhiteSpace)) continue;
-                var (host, port) = Net.SplitHostPort(value, -1);
-                if (host.Length == 0 || port is 0 or > 65535) continue;
+                var (host, port) = value.Length == 0 || value.Any(char.IsWhiteSpace) ? ("", -1) : Net.SplitHostPort(value, -1);
+                if (host.Length == 0 || port is 0 or > 65535)
+                {
+                    problems?.Add($"TXT {d}: \"{t.Trim()}\" is not valid - expected {TxtKey}=<server> or {TxtKey}=<server>:<port>");
+                    continue;
+                }
                 return new DnsServer(host.TrimEnd('.').ToLowerInvariant(), port > 0 ? port : null, $"TXT {d}");
             }
         }

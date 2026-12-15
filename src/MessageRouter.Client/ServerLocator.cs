@@ -54,7 +54,8 @@ public sealed class ServerLocator
 
             var domains = _domains();
             DnsServer? found;
-            try { found = DnsDiscovery.Find(_dns, domains); }
+            var problems = new List<string>();
+            try { found = DnsDiscovery.Find(_dns, domains, problems); }
             catch (Exception ex) { found = null; _log.Warn($"DNS lookup of the server failed: {ex.Message}"); }
 
             (string Host, int Port) target;
@@ -69,13 +70,19 @@ public sealed class ServerLocator
             {
                 target = _fallback;
                 source = null;
-                if (_dns is WindowsDns { LastError: { } err }) _log.Debug(err);
             }
 
             var note = source is null
                 ? $"No server in DNS (SRV {DnsDiscovery.SrvPrefix}<domain> or TXT {DnsDiscovery.TxtKey}=; searched: {(domains.Count > 0 ? string.Join(", ", domains) : "no DNS domain")}) - using {Show(target)} from the configuration"
                 : $"Server from DNS ({source}): {Show(target)}";
-            if (note != _lastNote) { _log.Info(note); _lastNote = note; }
+            // logged when something changes, not at every lookup: the problems first, then the result
+            var key = note + "\n" + string.Join("\n", problems);
+            if (key != _lastNote)
+            {
+                foreach (var p in problems) _log.Warn($"DNS lookup of the server: {p}");
+                _log.Info(note);
+                _lastNote = key;
+            }
 
             bool changed = target != (Host, Port);
             if (changed) _log.Info($"Server changes from {Display} to {Show(target)}");
