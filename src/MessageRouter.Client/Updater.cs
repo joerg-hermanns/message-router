@@ -21,7 +21,7 @@ public sealed class Updater
     private readonly object _lock = new();
     private string? _busy;                 // hash being downloaded
     private string? _ready;                // hash downloaded and checked
-    private readonly Dictionary<string, int> _failures = [];
+    private readonly Dictionary<string, (int Count, DateTime RetryAt)> _failures = [];
     private readonly HashSet<string> _skip = [];
 
     public static string? ExePath => Environment.ProcessPath;
@@ -40,9 +40,11 @@ public sealed class Updater
     {
         if (!_cfg.AutoUpdate || st.UpdateHash is not { Length: 64 } hash || st.UpdateSize is <= 0 or > Protocol.MaxUpdateSize) return;
         if (!AppInfo.IsNewer(st.UpdateVersion, AppInfo.Version)) return;
+        int spread;
         lock (_lock)
         {
             if (hash == _busy || hash == _ready || _skip.Contains(hash)) return;
+            if (_failures.TryGetValue(hash, out var f) && DateTime.UtcNow < f.RetryAt) return;   // waiting after a failed attempt
             if (UpdateSignature.KeyFor(hash, st.UpdateSignature) is null)
             {
                 _skip.Add(hash);
@@ -56,8 +58,10 @@ public sealed class Updater
                 return;
             }
             _busy = hash;
+            // the first attempt is spread over the server's window; a retry starts right away (its wait was the back-off)
+            spread = _failures.ContainsKey(hash) ? 0 : st.UpdateSpreadSeconds;
         }
-        _ = Task.Run(() => DownloadAsync(st.UpdateVersion!, hash, st.UpdateSize, st.UpdateSpreadSeconds, link, ct), ct);
+        _ = Task.Run(() => DownloadAsync(st.UpdateVersion!, hash, st.UpdateSize, spread, link, ct), ct);
     }
 
     /// <summary>Reason why this client cannot replace its own EXE, or null.</summary>
@@ -138,16 +142,31 @@ public sealed class Updater
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            int n;
+            // tried again until it works, each time a little later
+            TimeSpan delay;
             lock (_lock)
             {
-                n = _failures[hash] = _failures.GetValueOrDefault(hash) + 1;
-                if (n >= 5) _skip.Add(hash);
+                int n = _failures.GetValueOrDefault(hash).Count + 1;
+                delay = RetryDelay(n, Random.Shared.NextDouble());
+                _failures[hash] = (n, DateTime.UtcNow + delay);
             }
-            _log.Warn($"Download of version {version} failed ({ex.Message})" + (n >= 5 ? " - not tried again until the next start" : " - tried again later"));
+            _log.Warn($"Download of version {version} failed ({ex.Message}) - next attempt in {Minutes(delay)}");
         }
         finally { lock (_lock) if (_busy == hash) _busy = null; }
     }
+
+    /// <summary>
+    /// Wait after the n-th failed download (n from 1): 1, 2, 4, 8, 15, 30, then 60 minutes, each up to 25 % longer
+    /// at random (<paramref name="random"/> 0..1) so clients do not retry in step.
+    /// </summary>
+    internal static TimeSpan RetryDelay(int failures, double random)
+    {
+        int[] steps = [1, 2, 4, 8, 15, 30, 60];
+        double min = steps[Math.Clamp(failures, 1, steps.Length) - 1];
+        return TimeSpan.FromMinutes(min * (1 + 0.25 * Math.Clamp(random, 0, 1)));
+    }
+
+    private static string Minutes(TimeSpan t) => t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{t.Seconds} s";
 
     /// <summary>Replaces the running EXE with the downloaded one and starts it. True: this process must end now.</summary>
     public bool Apply()

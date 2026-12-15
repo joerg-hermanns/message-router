@@ -149,7 +149,7 @@ there as administrator.
   "confirmTimeoutHours": 8,    // display time 0: not confirmed within this time = "timeout" in the delivery state (0 = never)
   "inactiveClientDays": 90,    // clients without contact for this many days are deleted (0 = never; also on the web admin page Settings)
   "clientUpdateFolder": "",    // client update: MessageRouter.exe + .sig in this folder ("" = data folder\update)
-  "clientUpdateSpreadMinutes": 10, // clients download a new version at a random time within these minutes
+  "clientUpdateSpreadMinutes": 1, // clients download a new version at a random time within these minutes (a failed download is retried later and later)
   "historyDays": 365,
   "maxTextLength": 8000,
   "autoApprove": [],           // e.g. ["*@hego.de"]: clients with these UPNs need no approval (senders always do)
@@ -653,7 +653,9 @@ How it works:
 2. The client checks the signature of the announced SHA-256 against the release key built into it and refuses the
    update (logged in `client.log`) if it does not match – before downloading anything.
 3. A client with a **lower** version (never a downgrade) waits a random time within `clientUpdateSpreadMinutes`
-   (default 10), then downloads the file in chunks over the normal UDP port (about 5 s for 47 MB in a LAN).
+   (default 1), then downloads the file in chunks over the normal UDP port (about 5 s for 47 MB in a LAN).
+   If the download fails, the client tries again after 1, 2, 4, 8, 15, 30 and then every 60 minutes (each up to
+   25 % later at random) until it succeeds; `client.log` names the reason and the next attempt.
 4. It checks size, SHA-256, program name and version, puts the file next to its EXE (`MessageRouter.exe.new`),
    and waits until **no message is open** on the screen.
 5. It renames itself to `MessageRouter.exe.old`, moves the new file in place, starts it and ends; the new version

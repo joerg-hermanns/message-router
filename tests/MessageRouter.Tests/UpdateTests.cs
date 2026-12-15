@@ -162,6 +162,28 @@ public sealed class UpdateTests : IDisposable
         Assert.Null(updater.ReadyVersion);
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 4)]
+    [InlineData(4, 8)]
+    [InlineData(5, 15)]
+    [InlineData(6, 30)]
+    [InlineData(7, 60)]
+    [InlineData(50, 60)]          // never longer than an hour, never giving up
+    public void FailedDownloadIsRetriedLaterAndLater(int failures, int minutes)
+    {
+        Assert.Equal(TimeSpan.FromMinutes(minutes), Updater.RetryDelay(failures, 0));
+        Assert.Equal(TimeSpan.FromMinutes(minutes * 1.25), Updater.RetryDelay(failures, 1));
+    }
+
+    [Fact]
+    public void NewServersSpreadTheFirstDownloadOverOneMinute()
+    {
+        Assert.Equal(1, new MessageRouter.Server.ServerConfig().ClientUpdateSpreadMinutes);
+        Assert.Contains("\"clientUpdateSpreadMinutes\": 1,", MessageRouter.Server.ServerConfig.DefaultConfigJson);
+    }
+
     private sealed class ListLog : ILog
     {
         public List<string> Lines { get; } = [];
