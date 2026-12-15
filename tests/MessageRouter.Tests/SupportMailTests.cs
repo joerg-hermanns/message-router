@@ -19,7 +19,7 @@ public sealed class SupportMailTests : IDisposable
     public void Dispose() { try { _dir.Delete(true); } catch (IOException) { } }
 
     /// <summary>Minimal SMTP server for one connection; records what it gets.</summary>
-    private sealed class FakeSmtp : IDisposable
+    internal sealed class FakeSmtp : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly X509Certificate2? _cert;

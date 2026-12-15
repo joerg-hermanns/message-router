@@ -335,6 +335,33 @@ public sealed class Db : IDisposable
         return d.Upn;
     }
 
+    // ------------------------------------------------------------------------------------------ statistics (daily report)
+    /// <summary>Messages created in [from, to): one row per severity and sender with the count.</summary>
+    public List<(string Severity, string Sender, int Count)> MessageCounts(long from, long to) =>
+        Query("SELECT severity, sender, COUNT(*) FROM messages WHERE created_at >= $f AND created_at < $t GROUP BY severity, sender",
+            r => (r.GetString(0), r.GetString(1), r.GetInt32(2)), ("$f", from), ("$t", to));
+
+    /// <summary>Recipients of the messages created in [from, to), by state.</summary>
+    public Dictionary<string, int> RecipientStateCounts(long from, long to) =>
+        Query("SELECT r.state, COUNT(*) FROM recipients r JOIN messages m ON m.id = r.message_id WHERE m.created_at >= $f AND m.created_at < $t GROUP BY r.state",
+            r => (r.GetString(0), r.GetInt32(1)), ("$f", from), ("$t", to)).ToDictionary(x => x.Item1, x => x.Item2);
+
+    /// <summary>Milliseconds from sending to the user's confirmation, for the messages created in [from, to).</summary>
+    public List<long> ConfirmDelays(long from, long to) =>
+        Query("SELECT r.confirmed_at - m.created_at FROM recipients r JOIN messages m ON m.id = r.message_id " +
+              "WHERE m.created_at >= $f AND m.created_at < $t AND r.confirmed_at IS NOT NULL",
+            r => r.GetInt64(0), ("$f", from), ("$t", to));
+
+    /// <summary>Users who did not get (expired) or did not confirm (timeout) a message created in [from, to).</summary>
+    public List<(string Upn, string State, int Count)> MissedByUser(long from, long to) =>
+        Query("SELECT r.upn, r.state, COUNT(*) FROM recipients r JOIN messages m ON m.id = r.message_id " +
+              "WHERE m.created_at >= $f AND m.created_at < $t AND r.state IN ('expired', 'timeout') GROUP BY r.upn, r.state ORDER BY COUNT(*) DESC",
+            r => (r.GetString(0), r.GetString(1), r.GetInt32(2)), ("$f", from), ("$t", to));
+
+    /// <summary>Sessions that were active in [from, to) (online at some time in it).</summary>
+    public List<SessionRow> SessionsActiveIn(long from, long to) =>
+        Query($"SELECT {SesCols} FROM sessions WHERE last_seen >= $f AND started_at < $t", MapSes, ("$f", from), ("$t", to));
+
     public int Cleanup(long olderThan) => Exec("DELETE FROM messages WHERE created_at < $c", ("$c", olderThan));
 }
 

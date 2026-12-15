@@ -74,7 +74,8 @@ public sealed class SmtpFailedException(string message) : IOException(message);
 public static class SmtpSender
 {
     public static async Task SendAsync(SupportMailSettings s, string subject, string body, IReadOnlyList<MailAttachment> attachments,
-                                       CancellationToken ct, RemoteCertificateValidationCallback? certCheck = null, TimeSpan? timeout = null)
+                                       CancellationToken ct, RemoteCertificateValidationCallback? certCheck = null, TimeSpan? timeout = null,
+                                       string? html = null)
     {
         if (s.Validate() is { } invalid) throw new SmtpFailedException(invalid);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -114,7 +115,7 @@ public static class SmtpSender
             await c.Command($"MAIL FROM:<{s.From}>", 250, t);
             foreach (var r in s.Recipients) await c.Command($"RCPT TO:<{r}>", 250, t, alsoOk: 251);
             await c.Command("DATA", 354, t);
-            await c.WriteRaw(DotStuff(Message(s, subject, body, attachments)) + "\r\n.\r\n", t);
+            await c.WriteRaw(DotStuff(Message(s, subject, body, attachments, html)) + "\r\n.\r\n", t);
             await c.Expect(250, t);
             try { await c.Command("QUIT", 221, t); } catch (Exception) { /* sent already */ }
         }
@@ -141,7 +142,8 @@ public static class SmtpSender
     /// <summary>"=?utf-8?B?…?=" for headers that are not plain ASCII.</summary>
     private static string Header(string s) => s.All(c => c is >= ' ' and < (char)0x7F) ? s : $"=?utf-8?B?{B64(s)}?=";
 
-    internal static string Message(SupportMailSettings s, string subject, string body, IReadOnlyList<MailAttachment> attachments)
+    /// <summary>MIME message: the text (and, with <paramref name="html"/>, an HTML version of it) plus the attachments.</summary>
+    internal static string Message(SupportMailSettings s, string subject, string body, IReadOnlyList<MailAttachment> attachments, string? html = null)
     {
         var boundary = "mr-" + Guid.NewGuid().ToString("N");
         var host = s.From[(s.From.IndexOf('@') + 1)..];
@@ -153,8 +155,18 @@ public static class SmtpSender
         sb.Append($"Message-ID: <{Guid.NewGuid():N}@{host}>\r\n");
         sb.Append("MIME-Version: 1.0\r\n");
         sb.Append($"Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n");
-        sb.Append($"--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
-        sb.Append(Wrap(Convert.ToBase64String(Encoding.UTF8.GetBytes(body.ReplaceLineEndings("\r\n")))));
+        static string Part(string type, string text) =>
+            $"Content-Type: {type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            Wrap(Convert.ToBase64String(Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r\n"))));
+        if (html is null) sb.Append($"--{boundary}\r\n").Append(Part("text/plain", body));
+        else
+        {
+            var alt = "mr-alt-" + Guid.NewGuid().ToString("N");
+            sb.Append($"--{boundary}\r\nContent-Type: multipart/alternative; boundary=\"{alt}\"\r\n\r\n");
+            sb.Append($"--{alt}\r\n").Append(Part("text/plain", body));
+            sb.Append($"--{alt}\r\n").Append(Part("text/html", html));
+            sb.Append($"--{alt}--\r\n");
+        }
         foreach (var a in attachments)
         {
             sb.Append($"--{boundary}\r\nContent-Type: {a.ContentType}; name=\"{a.FileName}\"\r\nContent-Transfer-Encoding: base64\r\n");

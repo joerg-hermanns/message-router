@@ -619,6 +619,7 @@ pages.settings = async () => {
 
   // mail account for "Send logfile to support" in the client's About window
   const sm = await api('GET', '/settings/supportmail');
+  const rp = await api('GET', '/settings/report');
   const defPort = { starttls: 587, ssl: 465, none: 25 };
   const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com', style: 'width:100%;box-sizing:border-box' });
   const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port, style: 'width:100%;box-sizing:border-box' });
@@ -674,6 +675,7 @@ pages.settings = async () => {
       h('div', { class: 'toolbar', style: 'margin-top:10px' }, mSave, mTest, mRemove),
       h('div', { class: 'small muted' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
       mResult),
+    h('h2', {}, 'Daily report'), reportPanel(rp),
     h('h2', {}, 'Client update'),
     h('div', { class: 'panel' },
       upd.version
@@ -715,6 +717,46 @@ pages.settings = async () => {
         await api('POST', '/restart'); toast('restarting …'); setTimeout(route, 4000);
       }, e.target) }, 'Restart server')));
 };
+
+// daily statistics mail: settings, preview, send now
+function reportPanel(rp) {
+  const enabled = h('input', { type: 'checkbox', checked: rp.enabled });
+  const time = h('input', { type: 'time', value: rp.time, style: 'width:8em' });
+  const to = h('input', { value: rp.to, placeholder: rp.defaultTo ? 'empty = ' + rp.defaultTo : 'recipient@example.com', style: 'width:100%;box-sizing:border-box' });
+  const hours = h('select', {}, [[24, 'last 24 hours'], [72, 'last 3 days'], [168, 'last 7 days']].map(([v, l]) => h('option', { value: v }, l)));
+  const out = h('div', {});
+  const field = (label, el, hint, wide) => h('label', { class: 'field', style: wide ? 'max-width:660px;flex:2' : null }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
+  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/settings/report', { enabled: enabled.checked, time: time.value, to: to.value });
+    toast('Saved'); route();
+  }, e.target) }, 'Save');
+  const preview = h('button', { onclick: e => guarded(async () => {
+    const r = await api('GET', '/report/preview?hours=' + hours.value);
+    out.replaceChildren(h('div', { class: 'small muted', style: 'margin:10px 0 4px' }, 'Subject: ' + r.subject), h('pre', { class: 'text' }, r.text));
+  }, e.target) }, 'Preview');
+  const send = h('button', { disabled: !rp.mailConfigured, onclick: e => guarded(async () => {
+    out.replaceChildren(h('div', { class: 'notice info' }, 'Sending the report …'));
+    try {
+      const r = await api('POST', '/report/send', { hours: parseInt(hours.value, 10), to: to.value });
+      out.replaceChildren(h('div', { class: 'notice info' }, `Sent: ${r.subject}`));
+    } catch (err) { out.replaceChildren(h('div', { class: 'notice bad' }, 'Not sent: ' + err.message)); }
+  }, e.target) }, 'Send report now');
+  const state = rp.lastError
+    ? h('div', { class: 'notice bad', style: 'margin-top:10px' }, `Last attempt ${fmt(Date.parse(rp.lastAttempt))} failed: ${rp.lastError} – tried again every 30 minutes.`)
+    : rp.lastSent ? h('div', { class: 'small muted', style: 'margin-top:6px' }, `Last report sent for the period up to ${fmt(Date.parse(rp.lastSent))}.`) : null;
+  return h('div', { class: 'panel' },
+    h('div', { class: 'small muted', style: 'margin-bottom:10px' },
+      'Once a day the server mails a summary of the period since the last report: messages and delivery, clients and versions, ',
+      'registrations waiting, warnings and errors from server.log (grouped), and the changes made in the web admin. ',
+      'It uses the mail account of "Send logfile to support".'),
+    rp.mailConfigured ? null : h('div', { class: 'notice warn' }, 'Set the mail account under "Send logfile to support" first.'),
+    h('div', { class: 'row' },
+      h('label', { class: 'field' }, h('span', {}, 'Daily report'), h('label', {}, enabled, ' send every day')),
+      field('At (server time)', time),
+      field('Recipient(s)', to, 'several: separated by commas; empty = the support mail recipients', true)),
+    h('div', { class: 'toolbar', style: 'margin-top:4px' }, save, h('span', { class: 'muted' }, '·'), hours, preview, send),
+    state, out);
+}
 
 // ------------------------------------------------------------------------------------------------ log
 let logTimer;

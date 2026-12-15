@@ -22,7 +22,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Daily report](#daily-report) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 ## Components
@@ -132,6 +132,7 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\server.key` | private key of the server (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\sound\alarm.wav` / `.mp3` | alarm sound for CRITICAL messages |
 | `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
+| `C:\ProgramData\MessageRouter\report.json` | daily report: on/off, time, recipients, when the last one was sent |
 | `C:\ProgramData\MessageRouter\support-mail.dat` | mail account for *Send logfile to support* (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\firewall.txt` | names of the firewall rules the server created (to remove them after a port change) |
@@ -186,7 +187,7 @@ end of `install-server.ps1` and in `server.log`).
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
-| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support) |
+| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support); [daily report](#daily-report) |
 | Log | the end of `server.log`, optionally refreshing |
 
 **Who may use it – three checks:**
@@ -627,6 +628,26 @@ fails, the user only sees *Unable to send now, please try again later*; the reas
 
 **Every approved client receives the password.** Use a mailbox that may only send (no mailbox access, ideally only to
 the support address), not a personal account.
+
+## Daily report
+
+Once a day the server mails a summary (*Settings → Daily report*: on/off, time of day, recipients – empty means the
+recipients of the support mail). It uses the mail account of [Send logfile to support](#send-logfile-to-support) and
+covers the time since the last report (the first one, and one after a long pause: the last 24 hours, at most 7 days).
+The mail has an HTML and a plain-text version; the subject says at once whether something needs a look.
+
+| Section | Content |
+|---|---|
+| Summary | server, period, and what needs a look: errors in `server.log`, registrations waiting, recipients who did not get or confirm a message, problems in `groups.json` / `client-send.json` / the client update, server restarts (and whether they stopped cleanly), refused client sends, online clients older than the offered update |
+| Messages | count by severity and sender, recipients by state (confirmed, shown, waiting, timeout, not delivered), share shown on a screen, median and slowest time to confirm; users who missed messages |
+| Clients | online now, users and computers active in the period, logons / reconnects / lost contact, versions online, update downloads, registrations (new, automatic, changed identity, deleted as inactive), the ones waiting for approval |
+| Warnings and errors | the WARN and ERROR lines of `server.log` grouped by kind (names, addresses and numbers ignored), with count, last time and the last message |
+| Web admin changes | who changed what (the audit lines of `server.log`) |
+
+*Preview* shows the report of the last 24 hours / 3 days / 7 days in the web admin; *Send report now* mails it at
+once (to the recipients in the form, else the configured ones). A failed scheduled report is tried again every
+30 minutes and shown in the web admin. Logons, updates and web admin changes come from `server.log` – with
+`"logLevel"` above `INFO` they are missing (the report says so), and only as far back as the kept log files reach.
 
 ## Client update
 

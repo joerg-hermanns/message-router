@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <Version>1.5.4</Version>
+    <Version>1.5.5</Version>
     <Company>HEGO</Company>
     <Product>Message Router</Product>
     <Copyright>HEGO</Copyright>

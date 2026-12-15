@@ -560,6 +560,47 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // -------------------------------------------------------------------------- daily report
+        api.MapGet("/settings/report", () =>
+        {
+            var r = _h.Server.Report.Settings;
+            var mail = _h.Server.SupportMail.Current;
+            return Ok(new
+            {
+                enabled = r.Enabled, time = r.Time, to = r.To ?? "",
+                mailConfigured = mail != null, defaultTo = mail?.To ?? "",
+                lastSent = r.LastSent, lastAttempt = r.LastAttempt, lastError = r.LastError,
+            });
+        });
+
+        api.MapPut("/settings/report", (HttpContext ctx, ReportRequest req) =>
+        {
+            var time = (req.Time ?? "").Trim();
+            if (ReportSettings.CheckTime(time) is { } e) return Bad(e);
+            var to = string.Join(", ", SupportMailSettings.SplitAddresses(req.To));
+            if (to.Length > 0 && new SupportMailSettings { Host = "x", From = "a@b.c", To = to }.Validate() is { } bad) return Bad(bad);
+            _h.Server.Report.Configure(req.Enabled, time, to);
+            Audit(ctx, $"set the daily report: {(req.Enabled ? $"on, at {time}" : "off")}, to {(to.Length == 0 ? "the support mail recipients" : to)}");
+            return Ok(new { ok = true });
+        });
+
+        // the report for the last N hours (default 24), as text, without sending it
+        api.MapGet("/report/preview", (int? hours) =>
+        {
+            var now = DateTime.Now;
+            var r = _h.Server.Report.Build(now.AddHours(-Math.Clamp(hours ?? 24, 1, 24 * 7)), now);
+            return Ok(new { subject = r.Subject, text = r.ToText() });
+        });
+
+        api.MapPost("/report/send", async (HttpContext ctx, ReportSendRequest req) =>
+        {
+            var now = DateTime.Now;
+            var r = _h.Server.Report.Build(now.AddHours(-Math.Clamp(req.Hours ?? 24, 1, 24 * 7)), now);
+            var error = await _h.Server.Report.SendAsync(r, req.To, false, ctx.RequestAborted);
+            Audit(ctx, error is null ? $"sent the report{(string.IsNullOrWhiteSpace(req.To) ? "" : " to " + req.To)}" : $"report not sent: {error}");
+            return error is null ? Ok(new { ok = true, subject = r.Subject }) : Bad(error, 502);
+        });
+
         api.MapGet("/config", () => Ok(new { text = File.Exists(_cfg.ConfigFile) ? File.ReadAllText(_cfg.ConfigFile) : ServerConfig.DefaultConfigJson, path = _cfg.ConfigFile }));
 
         api.MapPut("/config", (HttpContext ctx, ConfigRequest req) =>
@@ -933,6 +974,20 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
 
     public sealed class InactiveRequest { public int? Days { get; set; } }
+
+    public sealed class ReportRequest
+    {
+        public bool Enabled { get; set; }
+        public string? Time { get; set; }
+        public string? To { get; set; }
+    }
+
+    public sealed class ReportSendRequest
+    {
+        public int? Hours { get; set; }
+        /// <summary>Empty: the configured recipients.</summary>
+        public string? To { get; set; }
+    }
 
     public sealed class SupportMailRequest
     {

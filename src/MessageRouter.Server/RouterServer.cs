@@ -39,6 +39,8 @@ public sealed class RouterServer : IDisposable
     public SoundStore Sound => _sound;
     public UpdateStore Update => _update;
     public SupportMailStore SupportMail { get; }
+    /// <summary>Daily statistics mail (report.json).</summary>
+    public ReportService Report { get; }
 
     public RouterServer(ServerConfig cfg, KeyPair key, Db db, ILog log)
     {
@@ -52,6 +54,7 @@ public sealed class RouterServer : IDisposable
         _sound = new SoundStore(cfg.SoundDir);
         _update = new UpdateStore(cfg.UpdateDir, log);
         SupportMail = new SupportMailStore(cfg.DataDir, log);
+        Report = new ReportService(cfg, db, this, log);
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -61,7 +64,8 @@ public sealed class RouterServer : IDisposable
         if (_groups.All.Count == 0 && _groups.LoadError != null) _log.Warn(_groups.LoadError);
         var recv = Task.Run(() => ReceiveLoop(ct), ct);
         var engine = Task.Run(() => EngineLoop(ct), ct);
-        try { await Task.WhenAll(recv, engine).ConfigureAwait(false); }
+        var report = Task.Run(() => Report.RunAsync(ct), ct);
+        try { await Task.WhenAll(recv, engine, report).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         _log.Info("Message Router Server stopped");
     }
