@@ -612,7 +612,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
         // -------------------------------------------------------------------------- groups
         // GET /api/groups - the groups of groups.json, each with the UPNs it resolves to today.
-        // Response: { groups: [ { name, members: [..], resolved: [upn] } ], known: [all known UPNs], error: load error of groups.json or null }
+        // Response: { groups: [ { name, description, members: [..], resolved: [upn] } ], known: [all known UPNs], error: load error of groups.json or null }
         api.MapGet("/groups", () =>
         {
             var g = _h.Server.Groups;
@@ -621,14 +621,15 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             {
                 groups = g.All.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => new
                 {
-                    name = kv.Key, members = kv.Value, resolved = g.Resolve(["@" + kv.Key], known).Users.ToList(),
+                    name = kv.Key, description = g.DescriptionOf(kv.Key), members = kv.Value, resolved = g.Resolve(["@" + kv.Key], known).Users.ToList(),
                 }),
                 known = known.Order(StringComparer.OrdinalIgnoreCase),
                 error = g.LoadError,
             });
         });
 
-        // PUT /api/groups - replace groups.json. Body: GroupsRequest { groups: [ { name, members: [..] } ] }. Response: { ok: true }.
+        // PUT /api/groups - replace groups.json. Body: GroupsRequest { groups: [ { name, description, members: [..] } ] }. Response: { ok: true }.
+        // A group with a description is written as { "description": ..., "members": [..] }, one without as a plain array.
         // The file is rewritten with a standard header (comments of a hand-edited file are lost); the groups
         // watcher picks the change up, so it applies without a restart.
         api.MapPut("/groups", (HttpContext ctx, GroupsRequest req) =>
@@ -645,6 +646,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             // pass 2: members cleaned up and each one a UPN, a * pattern or a reference to a group of this list
             foreach (var g in list)
             {
+                g.Description = Groups.CleanDescription(g.Description);
                 g.Members = (g.Members ?? []).Select(m => m.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 foreach (var m in g.Members)
                 {
@@ -652,20 +654,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
                     else if (!m.Contains('@') && !m.Contains('*')) return Bad($"Group '{g.Name}': '{m}' is neither a UPN (user@domain), a pattern with * nor @group.");
                 }
             }
-            // written by hand (not JsonSerializer) to get one line per group and the comment header
-            var sb = new StringBuilder();
-            sb.Append("{\n  // Groups: name → members. A member is a UPN, a pattern with * (matches the UPNs of approved clients)\n");
-            sb.Append("  // or another group \"@name\". Senders address a group as \"@name\". Changes apply immediately (no restart).\n");
-            for (int i = 0; i < list.Count; i++)
-            {
-                var g = list[i];
-                sb.Append("  ").Append(JsonSerializer.Serialize(g.Name)).Append(": [")
-                  .Append(string.Join(", ", g.Members!.Select(m => JsonSerializer.Serialize(m))))
-                  .Append(i < list.Count - 1 ? "],\n" : "]\n");
-            }
-            sb.Append("}\n");
             Backup(_cfg.GroupsFile);
-            WriteAtomic(_cfg.GroupsFile, sb.ToString());
+            WriteAtomic(_cfg.GroupsFile, Groups.Format(list.Select(g => (g.Name!, g.Description!, (IReadOnlyList<string>)g.Members!))));
             Audit(ctx, $"saved groups.json ({list.Count} groups)");
             return Ok(new { ok = true });
         });
@@ -1332,6 +1322,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     public sealed class GroupDto
     {
         public string? Name { get; set; }
+        /// <summary>Optional one-line description (max. 200 characters); "" = none.</summary>
+        public string? Description { get; set; }
         public List<string>? Members { get; set; }
     }
 

@@ -98,6 +98,49 @@ public class PacketTests
 public class GroupTests
 {
     [Fact]
+    public void Descriptions_are_read_and_written()
+    {
+        var dir = Directory.CreateTempSubdirectory("mrtest");
+        var file = Path.Combine(dir.FullName, "groups.json");
+        // both forms in one file: plain array (no description) and object with description
+        File.WriteAllText(file, """
+            {
+              "it": { "description": "IT department,\n  on call \"24/7\"", "members": ["a@hego.de", "@ops"] },
+              "ops": ["b@hego.de"],
+              "empty": { "description": "   " },
+            }
+            """);
+        var g = new Groups(file);
+        Assert.Null(g.LoadError);
+        Assert.Equal(["a@hego.de", "@ops"], g.All["it"]);
+        Assert.Equal("IT department, on call \"24/7\"", g.DescriptionOf("@it"));
+        Assert.Equal("", g.DescriptionOf("ops"));
+        Assert.Empty(g.All["empty"]);
+        Assert.False(g.Descriptions.ContainsKey("empty"));
+        Assert.Equal(["a@hego.de", "b@hego.de"], g.Resolve(["@it"], []).Users.ToArray());
+
+        // written back: same groups and descriptions, umlauts readable, a group without description stays an array
+        var text = Groups.Format([("it", "Störungen – Bereitschaft", ["a@hego.de", "@ops"]), ("ops", "", ["b@hego.de"])]);
+        Assert.Contains("\"Störungen – Bereitschaft\"", text);
+        Assert.Contains("\"ops\": [\"b@hego.de\"]", text);
+        File.WriteAllText(file, text);
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(1));
+        g = new Groups(file);
+        Assert.Null(g.LoadError);
+        Assert.Equal("Störungen – Bereitschaft", g.DescriptionOf("it"));
+        Assert.Equal(["a@hego.de", "@ops"], g.All["it"]);
+        Assert.Equal(["b@hego.de"], g.All["ops"]);
+    }
+
+    [Fact]
+    public void Description_is_one_line_and_limited()
+    {
+        Assert.Equal("a b", Groups.CleanDescription(" a\r\n\t b "));
+        Assert.Equal("", Groups.CleanDescription(null));
+        Assert.Equal(Groups.MaxDescriptionLength, Groups.CleanDescription(new string('x', 500)).Length);
+    }
+
+    [Fact]
     public void Resolve_users_groups_patterns_and_cycles()
     {
         var dir = Directory.CreateTempSubdirectory("mrtest");

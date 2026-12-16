@@ -270,6 +270,7 @@ internal static class Admin
         {
             var res = groups.Resolve(["@" + name], known);
             Console.WriteLine($"@{name}  ({string.Join(", ", members)})");
+            if (groups.DescriptionOf(name) is { Length: > 0 } d) Console.WriteLine($"   {d}");
             Console.WriteLine($"   → {res.Users.Count} user(s): {string.Join(", ", res.Users)}");
             if (res.UnknownGroups.Count > 0) Console.WriteLine($"   ! unknown groups: {string.Join(", ", res.UnknownGroups)}");
         }

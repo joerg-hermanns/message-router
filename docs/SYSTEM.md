@@ -741,7 +741,11 @@ keep stateful firewalls open for these pushes.
 
 ### 5.1 Groups (`groups.json`, `Groups.cs`)
 
-`groups.json` maps group names to member lists. It is re-read when its modification time changes (checked on every
+`groups.json` maps group names to member lists: `"name": ["member", ...]`, or with a description (since 1.5.16)
+`"name": { "description": "text", "members": [...] }`. The description is cleaned to one line of at most 200
+characters (`Groups.CleanDescription`); the web admin writes the object form only for groups that have one
+(`Groups.Format`), so files without descriptions keep the old form. Servers before 1.5.16 read the object form as a
+single invalid member. It is re-read when its modification time changes (checked on every
 use, no restart). If the file is invalid, the last good groups stay in use and the error is reported
 (`LoadError`, web admin, daily report).
 
@@ -930,7 +934,7 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 | `GET /messages/search?q=&severity=&sender=&user=&state=&offset=&limit=` | one page (10 to 200, default 50) of the history with `total` and the senders for the filter; `q` searches title, text, recipients, sender, label and id (`%` and `_` literal); `state` = `open` (a recipient not final), `confirmed` (all confirmed), `timeout`, `expired` (at least one recipient) |
 | `GET /messages/{id}` | message with recipients and per-client delivery state |
 | `POST /send` | send (`to`, `title`, `text`, `severity`, `timeout`, `format`, `from`) as `web:<account>` (audited) |
-| `GET /groups`, `PUT /groups` | groups with resolved members / save `groups.json` (names `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, members checked; `.bak` kept; audited) |
+| `GET /groups`, `PUT /groups` | groups with description and resolved members / save `groups.json` (names `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, members checked; `.bak` kept; audited) |
 | `GET /sendrights`, `GET /sendrights/check?upn=`, `PUT /sendrights` | client send rules / rights of one UPN / save `client-send.json` (validated, `.bak`, audited) |
 | `GET /settings/inactive?days=`, `PUT /settings/inactive` | candidates for deletion / set `inactiveClientDays` in `server.json` and delete at once (audited) |
 | `GET`, `PUT`, `DELETE /settings/supportmail` | support mail account (the password is never returned, only `hasPassword`; an empty password keeps the saved one) |

@@ -938,7 +938,7 @@ async function showMessage(id) {
 /** Send message: form for a message from the web admin; "To" suggests @groups and known UPNs (datalist). */
 pages.send = async () => {
   const g = await api('GET', '/groups');
-  const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name })), g.known.map(u => h('option', { value: u })));
+  const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name, label: x.description || undefined })), g.known.map(u => h('option', { value: u })));
   const to = h('input', { type: 'text', list: 'targets', placeholder: 'user@domain, @group, …', autocomplete: 'off' });
   const title = h('input', { type: 'text', maxlength: 200, placeholder: 'shown in the title bar of the pop-up' });
   const text = h('textarea', { rows: 10, placeholder: 'Text (several lines possible)' });
@@ -1004,9 +1004,9 @@ pages.send = async () => {
 pages.groups = async () => {
   const data = await api('GET', '/groups');
   // local working copy; orig = the saved name, so the server's "resolves to" is only shown for unrenamed groups
-  let groups = data.groups.map(g => ({ name: g.name, members: [...g.members], resolved: g.resolved, orig: g.name }));
+  let groups = data.groups.map(g => ({ name: g.name, description: g.description || '', members: [...g.members], resolved: g.resolved, orig: g.name }));
   const sb = saveBar(async () => {
-    await api('PUT', '/groups', { groups: groups.map(g => ({ name: g.name, members: g.members })) });
+    await api('PUT', '/groups', { groups: groups.map(g => ({ name: g.name, description: g.description, members: g.members })) });
     sb.clean(); toast('Groups saved – they apply immediately'); route();
   });
   const setDirty = () => sb.mark();
@@ -1015,7 +1015,7 @@ pages.groups = async () => {
 
   // suggestions for the add fields: the current (also unsaved) group names and all known UPNs
   const fillDatalist = () => datalist.replaceChildren(
-    ...groups.filter(g => g.name).map(g => h('option', { value: '@' + g.name })), ...data.known.map(u => h('option', { value: u })));
+    ...groups.filter(g => g.name).map(g => h('option', { value: '@' + g.name, label: g.description || undefined })), ...data.known.map(u => h('option', { value: u })));
 
   // rebuilds all cards from the working copy; called after every structural change
   const draw = () => {
@@ -1046,6 +1046,9 @@ pages.groups = async () => {
             if (!await ask(`Delete group @${g.name || '(new)'}? Saving removes it from groups.json.`, 'Delete', 'danger')) return;
             groups.splice(i, 1); setDirty(); draw();
           }, 'danger']])),
+        // one line, saved with the group; shown as a hint wherever the group is suggested
+        h('input', { type: 'text', class: 'gdesc', value: g.description, maxlength: 200, placeholder: 'Description (optional) – what is this group for?',
+          'aria-label': 'Group description', oninput: e => { g.description = e.target.value; setDirty(); } }),
         h('div', { class: 'chips' }, g.members.length ? g.members.map((m, j) => h('span', { class: 'chip' + (m.startsWith('@') ? ' group' : m.includes('*') ? ' pattern' : '') }, m,
           h('button', { title: 'remove', 'aria-label': 'remove ' + m, onclick: () => { g.members.splice(j, 1); setDirty(); draw(); } }, '×'))) : h('span', { class: 'muted small' }, 'no members yet')),
         h('div', { class: 'add-row' }, add, h('button', { onclick: addMember }, 'Add')),
@@ -1055,7 +1058,7 @@ pages.groups = async () => {
           : h('div', { class: 'gfoot muted small' }, 'Resolved after saving'));
     }));
   };
-  function newGroup() { groups.push({ name: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); }
+  function newGroup() { groups.push({ name: '', description: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); }
   // copy of group i right after it, named "<name>-copy" (-copy2, -copy3 ... if taken; max. 64 characters);
   // the name field gets the focus with the text selected, so typing the new name replaces it
   function duplicateGroup(i) {
@@ -1067,7 +1070,7 @@ pages.groups = async () => {
       name = (src.name || 'group').slice(0, 64 - suffix.length) + suffix;
       if (!taken(name)) break;
     }
-    groups.splice(i + 1, 0, { name, members: [...src.members] });
+    groups.splice(i + 1, 0, { name, description: src.description, members: [...src.members] });
     setDirty(); draw();
     const input = list.children[i + 1]?.querySelector('input.gname');
     if (input) { input.scrollIntoView({ block: 'nearest' }); input.focus(); input.select(); }

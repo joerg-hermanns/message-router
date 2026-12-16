@@ -190,7 +190,7 @@ with *Discard* and *Save changes* as soon as something changed.
 | Clients online | who is online on which computer since when, the address and port the client talks from (all addresses of the computer: hover over or click the (i)), version (older versions marked yellow), last report; filter, show offline clients too, optionally refreshing every 5 s |
 | Messages | history in pages of 50 with search (title, text, recipients, sender) and filters for severity, state, sender and recipient; a click opens the text and the state of every recipient and client (received, confirmed, timeout) |
 | Send message | to UPNs and @groups, title, multi-line text, severity, display time – with a preview of the pop-up; the sender appears as `web:DOMAIN\user` |
-| Groups | create, duplicate, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
+| Groups | create, duplicate, rename, describe and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
@@ -463,13 +463,15 @@ without a restart) or in `server.json`.
 Groups are edited in the [web admin](#web-admin) under *Groups*, or directly in
 `C:\ProgramData\MessageRouter\groups.json` – changes apply immediately either way. To start a new group from an
 existing one, use *Duplicate group* in the group's ⋯ menu: the copy gets all members and the name `<name>-copy`;
-rename it and save.
+rename it and save. Each group can have a short **description** (one line, up to 200 characters), shown under its
+name and as a hint in the address suggestions of *Send message*.
 
 Example `groups.json`:
 
 ```jsonc
 {
   "it": ["admin1@hego.de", "admin2@hego.de"],
+  "helpdesk": { "description": "First-level support, on call 7-18", "members": ["*@helpdesk.hego.de"] },
   "all": ["*"],                           // patterns match the UPNs of approved clients
   "sales": ["*@sales.hego.de"],
   "oncall": ["@it", "head-of-it@hego.de"] // groups may contain groups
