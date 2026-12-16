@@ -444,7 +444,7 @@ administrator` or `a Client is not allowed to <what>`.
 | `bye` | C -> Srv | client exits while online | `instanceId` | `ack` (always ok; the session is set offline only if it belongs to the sending key) |
 | `deliver` | Srv -> C (unsolicited) | delivery engine, repeated until `received` | `msgId` (16 hex), `from` (sender label, or sender name / UPN / `web:<account>`), `title` (optional), `text`, `format` (`markup`/`plain`), `severity` (`Low`/`Medium`/`High`/`Critical`), `timeoutSeconds` (display time, 0 = until confirmed), `sentAt` (ms, creation time on the server), `recipient` (UPN the message was resolved to) | client answers with a separate `received` request |
 | `received` | C -> Srv | on every `deliver` (also duplicates) | `msgId`, `instanceId` | `ack` (approved clients; ignored unless the session belongs to the key) |
-| `closed` | C -> Srv | popup closed; kept in `outbox.json` and repeated until acknowledged, also across restarts | `msgId`, `instanceId`, `reason` (`confirmed`, `timeout`, `dismissed`), `at` (ms, local close time) | `ack` |
+| `closed` | C -> Srv | popup closed; kept in `outbox.json` and repeated until acknowledged, also across restarts | `msgId`, `instanceId`, `reason` (`confirmed`, `timeout`, `dismissed`, `silenced`), `at` (ms, local close time) | `ack` |
 | `dismiss` | Srv -> C (unsolicited) | the user confirmed the message on another computer | `msgId`, `reason` (`confirmed on <machine>`) | none |
 | `ack` | Srv -> C, S | generic answer | `ok` (bool, default true), `error` (text) | - |
 | `soundGet` | C -> Srv | `soundHash` differs from the local file | `offset` (bytes), `count` (unused by the server) | `soundChunk`, or `ack ok:false "no alarm sound stored"` |
@@ -667,7 +667,7 @@ stateDiagram-v2
 ```
 
 Per delivery (session) the server records `sent_at` (first attempt), `attempts`, `last_attempt`, `received_at`,
-`closed_at` and `close_reason` (`confirmed`, `timeout`, `dismissed`).
+`closed_at` and `close_reason` (`confirmed`, `timeout`, `dismissed`, `silenced`).
 
 What a `closed` report does (`RouterServer.OnClosed`, only if the session `instanceId` belongs to the sending key and
 a delivery row exists):
@@ -678,6 +678,8 @@ a delivery row exists):
   session of the same user whose delivery is not closed.
 - `timeout`: recipient -> `timeout` only if it is not final and no other delivery of the user is still open on an
   online session.
+- `silenced` (since 1.5.14; the client was in *Silence for …* and did not show the message): like `timeout`.
+  Older servers do not know it and count it as `confirmed`.
 - `dismissed`: only the delivery is updated.
 
 ### 4.3 The Tick
@@ -723,7 +725,8 @@ keep stateful firewalls open for these pushes.
 - On `deliver` the client always answers `received` (3 attempts) and stores the message in `history.json`. A message
   it has already closed is not shown again; its `closed` report is queued again instead.
 - A popup closes with `confirmed` (OK button or the window's X), `timeout` (countdown of `timeoutSeconds` reached) or
-  `dismissed` (`dismiss` from the server). The close is written to `outbox.json` and sent as `closed`; the outbox is
+  `dismissed` (`dismiss` from the server). During *Silence for …* (`Silence.cs`, end time and count in `silence.txt`)
+  a new message that is not CRITICAL is not shown at all and closed at once with `silenced`. The close is written to `outbox.json` and sent as `closed`; the outbox is
   flushed on every successful status with `approved` and after every close; an entry is removed when the server
   acknowledges it (or refuses it).
 - Popups that were open when the client ended are shown again at the next start.
@@ -1101,7 +1104,7 @@ Primary key `(message_id, upn)`, index `ix_recipients_state (state)`.
 | `last_attempt` | INTEGER | last send attempt |
 | `received_at` | INTEGER | `received` ack |
 | `closed_at` | INTEGER | close time reported by the client |
-| `close_reason` | TEXT | `confirmed`, `timeout`, `dismissed` |
+| `close_reason` | TEXT | `confirmed`, `timeout`, `dismissed`, `silenced` |
 
 Primary key `(message_id, instance_id)`.
 
@@ -1114,8 +1117,9 @@ Primary key `(message_id, instance_id)`.
 | `client.key` | client private key, DPAPI user |
 | `server.pin` | fingerprint of the trusted server key |
 | `server.pin.reset` | the last `serverKeyReset` value applied (see [2.3](#23-server-pin-trust-on-first-use)) |
+| `silence.txt` | while *Silence for …* runs: its end (Unix ms) and the number of messages not shown |
 | `client.json` | per-user settings; also written by `--configure --scope user`, by DNS discovery (`server`, `port`) and by the support mail sync (`supportMail`) |
-| `history.json` | received messages (`msgId`, `receivedAt`, `sentAt`, `from`, `title`, `text`, `format`, `severity`, `timeoutSeconds`, `state` = `open`/`confirmed`/`timeout`/`dismissed`, `closedAt`) |
+| `history.json` | received messages (`msgId`, `receivedAt`, `sentAt`, `from`, `title`, `text`, `format`, `severity`, `timeoutSeconds`, `state` = `open`/`confirmed`/`timeout`/`dismissed`/`silenced`, `closedAt`) |
 | `outbox.json` | close reports not yet acknowledged (`msgId`, `reason`, `at`) |
 | `client.log`, `client.log.1` | log (one old file kept) |
 | `alarm.wav` / `alarm.mp3` | alarm sound from the server |

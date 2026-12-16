@@ -816,7 +816,7 @@ pages.online = async () => {
 // ------------------------------------------------------------------------------------------------ messages
 // display texts for the recipient states and the reasons a pop-up was closed on one client
 const stateLabel = { pending: 'open', received: 'received', confirmed: 'confirmed', timeout: 'timeout', expired: 'not delivered' };
-const reasonLabel = { confirmed: 'confirmed', timeout: 'timeout', dismissed: 'confirmed elsewhere' };
+const reasonLabel = { confirmed: 'confirmed', timeout: 'timeout', dismissed: 'confirmed elsewhere', silenced: 'not shown – client silenced' };
 
 /** Messages: the history in pages of 50 with search and filters (severity, state, sender, user); a click on a row opens its details. */
 pages.messages = async () => {

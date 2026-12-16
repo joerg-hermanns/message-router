@@ -117,6 +117,18 @@ public sealed class EndToEndTests : IAsyncLifetime
 
         // no further delivery after the acknowledgement
         Assert.False(inbox.TryTake(out _, TimeSpan.FromSeconds(3)));
+
+        // --- a client in "Silence for ...": the message is not shown and counts like a timeout, with reason "silenced"
+        var res2 = await sender.RequestAsync<SendResultMsg>(new SendMsg { To = ["anna@hego.intra"], Text = "quiet please" });
+        Assert.True(res2.Ok, res2.Error);
+        Assert.True(inbox.TryTake(out var m2, TimeSpan.FromSeconds(5)), "no delivery");
+        var d2 = Assert.IsType<DeliverMsg>(m2);
+        await client.RequestAsync<AckMsg>(new ReceivedMsg { MsgId = d2.MsgId, InstanceId = instance });
+        await client.RequestAsync<AckMsg>(new ClosedMsg { MsgId = d2.MsgId, InstanceId = instance, Reason = CloseReason.Silenced, At = Protocol.Now });
+        var anna2 = (await sender.RequestAsync<QueryResultMsg>(new QueryMsg { MsgId = d2.MsgId })).Recipients.Single();
+        Assert.Equal("timeout", anna2.State);
+        Assert.Null(anna2.ConfirmedAt);
+        Assert.Equal(CloseReason.Silenced, Assert.Single(anna2.Clients).CloseReason);
     }
 
     [Fact]

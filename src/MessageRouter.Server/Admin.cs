@@ -317,6 +317,7 @@ internal static class Admin
         CloseReason.Confirmed => "(confirmed)",
         CloseReason.Timeout => "(timeout)",
         CloseReason.Dismissed => "(confirmed elsewhere)",
+        CloseReason.Silenced => "(not shown, silenced)",
         _ => s ?? "",
     };
 

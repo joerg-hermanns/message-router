@@ -340,6 +340,11 @@ public static class CloseReason
     public const string Timeout = "timeout";
     /// <summary>Closed because of a <see cref="DismissMsg"/> (confirmed elsewhere).</summary>
     public const string Dismissed = "dismissed";
+    /// <summary>
+    /// Not shown: the user had silenced the client ("Silence for ..."). The server counts it like a timeout
+    /// (not confirmed). Servers before 1.5.14 do not know it and count it as confirmed.
+    /// </summary>
+    public const string Silenced = "silenced";
 }
 
 /// <summary>Server → client: close this popup (the user confirmed it on another computer).</summary>

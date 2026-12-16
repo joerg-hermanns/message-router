@@ -77,6 +77,8 @@ public sealed class ClientConfig
     public string PinFile => Path.Combine(DataDir, "server.pin");
     /// <summary>The last <see cref="ServerKeyReset"/> value this user's client has applied.</summary>
     public string PinResetFile => Path.Combine(DataDir, "server.pin.reset");
+    /// <summary>End of a running "Silence for ..." and the number of messages missed meanwhile (see <see cref="Silence"/>).</summary>
+    public string SilenceFile => Path.Combine(DataDir, "silence.txt");
 
     /// <summary>
     /// Deletes the pinned server key once per new <see cref="ServerKeyReset"/> value (the administrator moved all

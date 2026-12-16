@@ -320,7 +320,12 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 - **Tray menu**: status, *Send message …* (only for users allowed to, see [Sending from the client](#sending-from-the-client)), *Message history* (all received messages), *About* (UPN, port, addresses, key
   fingerprints; *Show logs* opens `client.log` live – new lines appear within a second, *Follow* keeps the view at the
   end, *Open folder* shows the file in Explorer; *Send logfile to support* mails it zipped, see
-  [Send logfile to support](#send-logfile-to-support)), *Reconnect*, *Start with Windows*, *Exit*.
+  [Send logfile to support](#send-logfile-to-support)), *Silence for …*, *Reconnect*, *Start with Windows*, *Exit*.
+  The menu opens with a left click too; a double click opens the message history.
+- **Silence for …** (30 minutes, 1, 2, 4 or 8 hours): no pop-ups for that time. Messages that arrive meanwhile are
+  kept in the message history ("not shown (silenced)") and count as not confirmed on the server (state *timeout*,
+  reason *silenced*). CRITICAL messages are still shown with their alarm. The tooltip shows the end; *End silence*
+  stops it early; afterwards a balloon tells how many messages came in. The silence survives a restart of the client.
 - **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
   autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
   This is a lock for the menu, not a security boundary: the user owns the process and can still end it in Task

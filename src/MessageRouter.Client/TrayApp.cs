@@ -46,6 +46,16 @@ internal sealed class TrayApp : ApplicationContext
     private readonly TrayPromoter? _promoter;
     private readonly System.Windows.Forms.Timer _pruneTimer = new() { Interval = 3_600_000 };   // hourly: delete old messages
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 30_000 };     // pending update: retry while messages are open
+    /// <summary>"Silence for ...": no pop-ups (except CRITICAL) until a chosen time.</summary>
+    private readonly Silence _silence;
+    private readonly ToolStripMenuItem _silenceItem, _endSilenceItem;
+    /// <summary>Ends the silence when its time is over (checked every 15 s; the silence may also end while the PC sleeps).</summary>
+    private readonly System.Windows.Forms.Timer _silenceTimer = new() { Interval = 15_000 };
+    /// <summary>
+    /// A left click opens the menu only after the double-click time, so a double click (message history) does not
+    /// also open the menu.
+    /// </summary>
+    private readonly System.Windows.Forms.Timer _leftClickTimer = new() { Interval = SystemInformation.DoubleClickTime };
     /// <summary>Previous connection state, to show balloon tips only on transitions.</summary>
     private ConnState _lastState = ConnState.Connecting;
     /// <summary>
@@ -73,6 +83,8 @@ internal sealed class TrayApp : ApplicationContext
         _core = new ClientCore(cfg, _store, log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         _alarm = new AlarmPlayer(() => _core.SoundFile, cfg.DataDir, log);
 
+        _silence = new Silence(cfg.SilenceFile);
+
         _statusItem = new ToolStripMenuItem("connecting …") { Enabled = false };
         _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled() };
         if (!cfg.AllowExit)
@@ -94,6 +106,13 @@ internal sealed class TrayApp : ApplicationContext
         _sendItem = new ToolStripMenuItem("Send message …", null, (_, _) => ShowSend()) { Visible = false };
         menu.Items.Add(_sendItem);
         menu.Items.Add("Message history …", null, (_, _) => ShowHistory());
+        // Silence for ... -> 30 minutes ... 8 hours, and "End silence" while one runs
+        _silenceItem = new ToolStripMenuItem("Silence for …");
+        foreach (var (label, duration) in Silence.Choices)
+            _silenceItem.DropDownItems.Add(label, null, (_, _) => StartSilence(label, duration));
+        _endSilenceItem = new ToolStripMenuItem("End silence", null, (_, _) => EndSilence(byUser: true)) { Visible = false };
+        menu.Items.Add(_silenceItem);
+        menu.Items.Add(_endSilenceItem);
         menu.Items.Add("About …", null, (_, _) => ShowInfo());
         menu.Items.Add("Reconnect", null, (_, _) => _core.Reconnect());
         menu.Items.Add(_autostartItem);
@@ -104,7 +123,12 @@ internal sealed class TrayApp : ApplicationContext
         }
 
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
-        _tray.DoubleClick += (_, _) => ShowHistory();
+        _tray.DoubleClick += (_, _) => { _leftClickTimer.Stop(); ShowHistory(); };
+        // left click opens the menu too (right click does that by itself)
+        _tray.MouseUp += (_, a) => { if (a.Button == MouseButtons.Left) { _leftClickTimer.Stop(); _leftClickTimer.Start(); } };
+        _leftClickTimer.Tick += (_, _) => { _leftClickTimer.Stop(); ShowTrayMenu(); };
+        _silenceTimer.Tick += (_, _) => { if (_silence.Until > 0 && !_silence.IsActive(Protocol.Now)) EndSilence(byUser: false); };
+        _silenceTimer.Start();
         // MessageRouter.exe --exit (installer / update): end cleanly, so no orphaned tray icon stays behind
         // executeOnlyOnce: the callback runs on a thread-pool thread exactly once when the event is set
         _exitWait = ThreadPool.RegisterWaitForSingleObject(_exitEvent, (_, _) =>
@@ -123,11 +147,17 @@ internal sealed class TrayApp : ApplicationContext
         // subscribe before Start(), so no early event is missed
         _core.StateChanged += OnStateChanged;
         _core.RightsChanged += OnRightsChanged;
-        _core.MessageArrived += ShowPopup;
+        _core.MessageArrived += OnMessageArrived;
         _core.Updater.Ready += TryUpdate;
         _updateTimer.Tick += (_, _) => TryUpdate();
         _core.MessageDismissed += id => _popups.FirstOrDefault(p => p.Entry.MsgId == id)?.CloseWith(CloseReason.Dismissed);
         _core.Start();
+        if (_silence.Until > 0)
+        {
+            if (_silence.IsActive(Protocol.Now)) _log.Info($"Silence continues until {LocalTime(_silence.Until)}");
+            else EndSilence(byUser: false);           // ended while the client was not running
+        }
+        UpdateSilenceUi();
 
         // messages that were open when the client was closed are shown again
         // (History is newest first; Reverse shows the oldest first so the newest ends up on top of the stack)
@@ -169,9 +199,7 @@ internal sealed class TrayApp : ApplicationContext
         UpdateSendItem();
         var st = _core.State;
         _statusItem.Text = _core.StateText;
-        var tip = $"Message Router – {_core.StateText}";
-        // NotifyIcon.Text throws for more than 63 characters
-        _tray.Text = tip.Length > 63 ? tip[..63] : tip;
+        UpdateTip();
         UpdateIcon();
         if (st != _lastState)
         {
@@ -186,6 +214,85 @@ internal sealed class TrayApp : ApplicationContext
                     "The server presented a different key than before. Please inform the administrator.", ToolTipIcon.Error);
         }
         _lastState = st;
+    }
+
+    /// <summary>Tooltip of the tray icon: connection state, and the end of a running silence.</summary>
+    private void UpdateTip()
+    {
+        var tip = _silence.IsActive(Protocol.Now)
+            ? $"Message Router – silenced until {LocalTime(_silence.Until)}"
+            : $"Message Router – {_core.StateText}";
+        // NotifyIcon.Text throws for more than 63 characters
+        _tray.Text = tip.Length > 63 ? tip[..63] : tip;
+    }
+
+    // ------------------------------------------------------------------------------------------ silence
+    /// <summary>Local clock time of a Unix ms value, as HH:mm (with the date if it is not today).</summary>
+    private static string LocalTime(long ms)
+    {
+        var t = Protocol.FromUnixMs(ms).ToLocalTime();
+        return t.Date == DateTime.Today ? t.ToString("HH:mm") : t.ToString("yyyy-MM-dd HH:mm");
+    }
+
+    /// <summary>Starts (or extends) a silence from the menu.</summary>
+    private void StartSilence(string label, TimeSpan duration)
+    {
+        _silence.Start(duration, Protocol.Now);
+        _log.Info($"Silence for {label}, until {LocalTime(_silence.Until)}");
+        UpdateSilenceUi();
+        _tray.ShowBalloonTip(5000, "Message Router",
+            $"Silenced until {LocalTime(_silence.Until)}. Messages are kept in the message history; CRITICAL messages are still shown.", ToolTipIcon.Info);
+    }
+
+    /// <summary>Ends the silence (menu or time over) and tells the user how many messages came in meanwhile.</summary>
+    private void EndSilence(bool byUser)
+    {
+        int missed = _silence.End();
+        _log.Info($"Silence ended ({(byUser ? "by the user" : "time over")}), {missed} message(s) not shown");
+        UpdateSilenceUi();
+        if (missed > 0)
+            _tray.ShowBalloonTip(8000, "Message Router",
+                $"Silence ended. {missed} message(s) arrived meanwhile - see the message history.", ToolTipIcon.Info);
+    }
+
+    /// <summary>Menu texts and tooltip for the silence state.</summary>
+    private void UpdateSilenceUi()
+    {
+        bool on = _silence.IsActive(Protocol.Now);
+        _silenceItem.Text = on ? $"Silence for … (until {LocalTime(_silence.Until)})" : "Silence for …";
+        _silenceItem.Checked = on;
+        _endSilenceItem.Visible = on;
+        _endSilenceItem.Text = on && _silence.Missed > 0 ? $"End silence ({_silence.Missed} message(s) so far)" : "End silence";
+        UpdateTip();
+    }
+
+    /// <summary>Opens the tray menu at the mouse like a right click does (NotifyIcon has no public method for it).</summary>
+    /// <remarks>
+    /// The private NotifyIcon.ShowContextMenu also makes the menu close properly when the user clicks elsewhere;
+    /// if it is ever missing, the menu is shown directly at the cursor.
+    /// </remarks>
+    private void ShowTrayMenu()
+    {
+        var m = typeof(NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        if (m != null) m.Invoke(_tray, null);
+        else _tray.ContextMenuStrip?.Show(Cursor.Position);
+    }
+
+    /// <summary>
+    /// A new message from the server: shown as a pop-up, or - during a silence and not CRITICAL - only kept in the
+    /// history and reported to the server as "silenced".
+    /// </summary>
+    private void OnMessageArrived(HistoryEntry e)
+    {
+        if (_silence.Suppresses(e.Severity, Protocol.Now) && e.State == "open" && !_popups.Any(p => p.Entry.MsgId == e.MsgId))
+        {
+            _core.ReportClosed(e.MsgId, CloseReason.Silenced);
+            _silence.CountMissed();
+            UpdateSilenceUi();
+            _log.Info($"Message {e.MsgId} not shown (silenced, {e.Severity.Upper()}, from {e.From})");
+            return;
+        }
+        ShowPopup(e);
     }
 
     /// <summary>Redraws the tray icon (state color plus number of open popups); disposes the old icon to avoid a GDI handle leak.</summary>
@@ -400,6 +507,8 @@ internal sealed class TrayApp : ApplicationContext
         _alarm.Dispose();
         _promoter?.Dispose();
         _pruneTimer.Dispose();
+        _silenceTimer.Dispose();
+        _leftClickTimer.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         _core.Dispose();

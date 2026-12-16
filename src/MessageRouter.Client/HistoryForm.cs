@@ -136,6 +136,7 @@ internal sealed class HistoryForm : Form
         CloseReason.Confirmed => "confirmed " + Time(h.ClosedAt),
         CloseReason.Timeout => "timeout",
         CloseReason.Dismissed => "confirmed elsewhere",
+        CloseReason.Silenced => "not shown (silenced)",
         _ => h.State,
     };
 

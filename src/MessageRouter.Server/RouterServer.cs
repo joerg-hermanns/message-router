@@ -628,7 +628,7 @@ public sealed class RouterServer : IDisposable
         // it is plausible - within a week of the server clock; otherwise use the server time.
         var at = m.At > 0 && Math.Abs(m.At - Protocol.Now) < 7L * 24 * 3600 * 1000 ? m.At : Protocol.Now;
         // unknown reasons from a newer/odd client are treated as a confirmation
-        var reason = m.Reason is CloseReason.Confirmed or CloseReason.Timeout or CloseReason.Dismissed ? m.Reason : CloseReason.Confirmed;
+        var reason = m.Reason is CloseReason.Confirmed or CloseReason.Timeout or CloseReason.Dismissed or CloseReason.Silenced ? m.Reason : CloseReason.Confirmed;
         var upn = _db.MarkClosed(m.MsgId, m.InstanceId, reason, at);
         if (upn is null) return;
         var rec = _db.Recipients(m.MsgId).FirstOrDefault(r => r.Upn == upn);
@@ -649,7 +649,8 @@ public sealed class RouterServer : IDisposable
                 if (s is { Online: true }) SendToSession(s, new DismissMsg { MsgId = m.MsgId, Reason = $"confirmed on {c.Reg.Machine}" });
             }
         }
-        else if (reason == CloseReason.Timeout && !RecipientStates.IsFinal(rec.State))
+        // silenced (the user had muted the client): not seen, so like a timeout - unless another client still shows it
+        else if (reason is CloseReason.Timeout or CloseReason.Silenced && !RecipientStates.IsFinal(rec.State))
         {
             bool othersOpen = _db.Deliveries(m.MsgId).Any(d => d.Upn == upn && d.InstanceId != m.InstanceId && d.ClosedAt is null
                                                                && _db.GetSession(d.InstanceId) is { Online: true });
