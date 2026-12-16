@@ -30,6 +30,15 @@ namespace MessageRouter.Server;
 public sealed record Registration(string KeyId, string ShortId, byte[] PublicKey, string Kind, string Identity, string Machine,
                                   string OsUser, string Status, long CreatedAt, long? DecidedAt, long? LastSeen, string? LastAddress);
 
+/// <summary>Filters of <see cref="Db.SearchHistory"/>; null / empty = no filter.</summary>
+/// <param name="Text">Searched in title, text, recipients, sender, sender label and id.</param>
+/// <param name="Severity">Only messages of this severity.</param>
+/// <param name="Sender">Only messages of this sender (exact).</param>
+/// <param name="Upn">Only messages addressed to this user.</param>
+/// <param name="State">open (a recipient has not confirmed yet), confirmed (all confirmed), timeout (a recipient did
+/// not confirm within the display time), expired (a recipient was not reached).</param>
+public sealed record HistoryFilter(string? Text = null, Severity? Severity = null, string? Sender = null, string? Upn = null, string? State = null);
+
 /// <summary>A row of the <c>sessions</c> table: one running instance (program start) of an approved client.</summary>
 /// <param name="InstanceId">Random id the client creates at every start (primary key).</param>
 /// <param name="KeyId">Registration (key) the instance belongs to.</param>
@@ -430,6 +439,54 @@ public sealed class Db : IDisposable
         return Query($"SELECT {MsgCols} FROM messages m WHERE EXISTS (SELECT 1 FROM recipients r WHERE r.message_id=m.id AND r.upn=$u) ORDER BY created_at DESC LIMIT $l",
                      MapMsg, ("$u", upn.ToLowerInvariant()), ("$l", limit));
     }
+
+    /// <summary>
+    /// One page of the message history for the web admin, newest first, with filters; all filters are optional.
+    /// </summary>
+    /// <param name="f">Filters: text search, severity, sender, recipient, state.</param>
+    /// <param name="offset">Messages to skip (paging).</param>
+    /// <param name="limit">Page size.</param>
+    /// <param name="total">Number of messages that match the filters (all pages).</param>
+    public List<MessageRow> SearchHistory(HistoryFilter f, int offset, int limit, out int total)
+    {
+        var where = new List<string>();
+        var args = new List<(string, object?)>();
+        if (!string.IsNullOrWhiteSpace(f.Text))
+        {
+            // LIKE is case-insensitive for ASCII in SQLite; % and _ in the search text are taken literally
+            where.Add("(m.title LIKE $q ESCAPE '\\' OR m.text LIKE $q ESCAPE '\\' OR m.targets LIKE $q ESCAPE '\\' " +
+                      "OR m.sender LIKE $q ESCAPE '\\' OR m.from_label LIKE $q ESCAPE '\\' OR m.id LIKE $q ESCAPE '\\')");
+            var t = f.Text.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            args.Add(("$q", "%" + t + "%"));
+        }
+        if (f.Severity is { } sev) { where.Add("m.severity = $sev"); args.Add(("$sev", sev.ToString())); }
+        if (!string.IsNullOrWhiteSpace(f.Sender)) { where.Add("m.sender = $snd"); args.Add(("$snd", f.Sender)); }
+        if (!string.IsNullOrWhiteSpace(f.Upn))
+        {
+            where.Add("EXISTS (SELECT 1 FROM recipients r WHERE r.message_id = m.id AND r.upn = $u)");
+            args.Add(("$u", f.Upn.Trim().ToLowerInvariant()));
+        }
+        switch (f.State)
+        {
+            case "open":        where.Add("EXISTS (SELECT 1 FROM recipients r WHERE r.message_id = m.id AND r.state IN ('pending', 'received'))"); break;
+            case "confirmed":   where.Add("NOT EXISTS (SELECT 1 FROM recipients r WHERE r.message_id = m.id AND r.state <> 'confirmed')"); break;
+            case "timeout":     where.Add("EXISTS (SELECT 1 FROM recipients r WHERE r.message_id = m.id AND r.state = 'timeout')"); break;
+            case "expired":     where.Add("EXISTS (SELECT 1 FROM recipients r WHERE r.message_id = m.id AND r.state = 'expired')"); break;
+        }
+        var w = where.Count > 0 ? " WHERE " + string.Join(" AND ", where) : "";
+        total = Query("SELECT COUNT(*) FROM messages m" + w, r => r.GetInt32(0), [.. args]).First();
+        return Query($"SELECT {MsgCols} FROM messages m{w} ORDER BY m.created_at DESC LIMIT $l OFFSET $o", MapMsg,
+                     [.. args, ("$l", limit), ("$o", offset)]);
+    }
+
+    /// <summary>Senders of the stored messages, most frequent first (choices for the sender filter).</summary>
+    public List<(string Sender, int Count)> Senders(int limit = 200) =>
+        Query("SELECT sender, COUNT(*) FROM messages GROUP BY sender ORDER BY COUNT(*) DESC, sender LIMIT $l",
+              r => (r.GetString(0), r.GetInt32(1)), ("$l", limit));
+
+    /// <summary>Creation time and severity of every message created since <paramref name="from"/> (dashboard chart).</summary>
+    public List<(long CreatedAt, string Severity)> MessageTimes(long from) =>
+        Query("SELECT created_at, severity FROM messages WHERE created_at >= $f", r => (r.GetInt64(0), r.GetString(1)), ("$f", from));
 
     // ------------------------------------------------------------------------------------------ recipients / deliveries
     private static RecipientRow MapRec(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), NL(r, 3), NL(r, 4));

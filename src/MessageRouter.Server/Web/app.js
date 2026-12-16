@@ -97,6 +97,87 @@ function ago(ms) {
 const st = (cls, text) => h('span', { class: 'st ' + cls }, text || cls);
 /** Severity badge (LOW, MEDIUM, HIGH, CRITICAL - also the CSS class). */
 const sev = s => h('span', { class: 'sev ' + s }, s);
+/** Sets inline CSS properties through the DOM (the CSP blocks style="" attributes, not el.style); returns the element. */
+const css = (el, props) => { Object.assign(el.style, props); return el; };
+
+// ------------------------------------------------------------------------------------------------ dialogs
+/**
+ * Opens a modal dialog (native <dialog>): title, content and buttons at the bottom. Escape, the ✕ and a click
+ * beside the dialog close it; it is removed from the page when closed, and route() closes open dialogs.
+ * Close it with dlg.closeModal() and run code after closing with dlg.onClosed(fn) - not with the dialog's own
+ * close() / "close" event, which some embedded browsers do not fire.
+ * @param {string} title heading of the dialog
+ * @param {Node|Array} content body
+ * @param {Array<Node>} [actions] buttons at the bottom right
+ * @param {string} [cls] extra class, e.g. 'wide'
+ * @returns {HTMLDialogElement}
+ */
+function modal(title, content, actions, cls) {
+  const dlg = h('dialog', { class: 'modal' + (cls ? ' ' + cls : '') },
+    h('div', { class: 'modal-box' },
+      h('div', { class: 'modal-head' }, h('h2', {}, title),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => close() }, '✕')),
+      h('div', { class: 'modal-body' }, content),
+      actions && actions.length ? h('div', { class: 'modal-foot' }, actions) : null));
+  const after = [];
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    if (dlg.open) dlg.close();
+    dlg.remove();
+    after.forEach(fn => fn());
+  }
+  dlg.closeModal = close;
+  dlg.onClosed = fn => after.push(fn);
+  dlg.addEventListener('close', close);
+  dlg.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+  // a click on the backdrop has the dialog itself as target (the box covers the dialog's whole area)
+  dlg.addEventListener('click', e => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  return dlg;
+}
+/**
+ * Asks for a confirmation in a styled dialog instead of the browser's confirm().
+ * @param {string|Node|Array} text question
+ * @param {string} [ok] label of the confirming button
+ * @param {string} [cls] class of the confirming button: primary, danger, ok
+ * @returns {Promise<boolean>} true when confirmed
+ */
+function ask(text, ok = 'OK', cls = 'primary') {
+  return new Promise(resolve => {
+    let yes = false;
+    const okBtn = h('button', { class: cls, type: 'button', onclick: () => { yes = true; d.closeModal(); } }, ok);
+    const d = modal('Please confirm', h('div', { class: 'ask' }, text), [h('button', { type: 'button', onclick: () => d.closeModal() }, 'Cancel'), okBtn]);
+    d.onClosed(() => resolve(yes));
+    okBtn.focus();
+  });
+}
+/**
+ * "⋯" menu of a table row: a <details> with buttons; a click elsewhere closes it (document listener below).
+ * @param {Array} items [label, async handler, cls] - null entries are skipped
+ */
+function rowMenu(items) {
+  const d = h('details', { class: 'menu' }, h('summary', { title: 'More actions', 'aria-label': 'More actions' }, '⋯'),
+    h('div', { class: 'menu-list' }, items.filter(Boolean).map(([label, fn, cls]) =>
+      h('button', { type: 'button', class: cls || null, onclick: e => { d.open = false; guarded(fn, e.target); } }, label))));
+  // the list is placed fixed on the screen (below or above the ⋯ button), so the scrolling table frame does not cut it off
+  d.addEventListener('toggle', () => {
+    if (!d.open) return;
+    const list = d.querySelector('.menu-list'), r = d.querySelector('summary').getBoundingClientRect();
+    const below = window.innerHeight - r.bottom > list.offsetHeight + 12;
+    css(list, { position: 'fixed', right: (document.documentElement.clientWidth - r.right) + 'px',
+      top: below ? (r.bottom + 4) + 'px' : 'auto', bottom: below ? 'auto' : (window.innerHeight - r.top + 4) + 'px' });
+  });
+  return d;
+}
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+// an open row menu closes when the page or the table scrolls (it would stay where it was placed)
+document.addEventListener('scroll', () => document.querySelectorAll('details.menu[open]').forEach(d => { d.open = false; }), true);
 /**
  * Table in a horizontally scrolling wrapper.
  * @param {Array} heads column headings
@@ -154,6 +235,7 @@ async function route() {
   const link = document.querySelector(`#nav a[data-page="${pages[page] ? page : 'overview'}"] .nav-text`);
   document.getElementById('topbar-title').textContent = link ? link.textContent : '';
   setNav(false);
+  document.querySelectorAll('dialog.modal').forEach(d => d.closeModal());
   // the new page sets its own guard if it has editable state
   leaveGuard = null;
   try { await fn(); } catch (e) { render(h('div', { class: 'notice bad' }, e.message)); }
@@ -215,14 +297,78 @@ document.getElementById('sidebar-backdrop').addEventListener('click', () => setN
 // ------------------------------------------------------------------------------------------------ overview
 /** Overview: counter cards (each links to its page), warnings (groups.json error, access list off) and server facts. */
 pages.overview = async () => {
-  const o = await api('GET', '/overview');
+  const days = +(sessionStorage.getItem('dashDays') || 14);
+  const [o, d] = await Promise.all([api('GET', '/overview'), api('GET', '/dashboard?days=' + days)]);
   const s = me.server;
   // card(value, label, link, highlight)
   const card = (v, l, href, alert) => h('a', { class: 'card' + (alert ? ' alert' : ''), href: href || null }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v));
+  const older = d.versions.filter(v => v.older).reduce((n, v) => n + v.count, 0);
+  const missed = d.states.timeout + d.states.expired;
+
+  // status band: everything that needs attention, or one green line
+  const issues = [
+    o.pending ? ['warn', `${o.pending} registration(s) waiting for approval`, '#registrations'] : null,
+    o.groupsError ? ['bad', 'groups.json has an error: ' + o.groupsError, '#groups'] : null,
+    o.accessActive ? null : ['warn', 'The access list is off – the web admin can be reached from every address', '#access'],
+    older ? ['warn', `${older} client(s) online run an older version`, '#online'] : null,
+    missed ? ['info', `${missed} recipient(s) did not get or did not confirm a message in the last ${d.days} days`, '#messages'] : null,
+  ].filter(Boolean);
+  const band = issues.some(i => i[0] !== 'info')
+    ? h('div', { class: 'status-band warn' }, h('div', { class: 'sb-title' }, 'Needs attention'),
+        h('ul', {}, issues.map(([cls, text, href]) => h('li', { class: cls }, h('a', { href }, text)))))
+    : h('div', { class: 'status-band ok' }, h('div', { class: 'sb-title' }, 'All good'),
+        h('div', {}, `${o.sessionsOnline} client(s) online · server ${d.serverVersion}`,
+          issues.length ? [' · ', h('a', { href: issues[0][2] }, issues[0][1])] : null));
+
+  // messages per day: stacked bars by severity
+  const max = Math.max(1, ...d.perDay.map(x => x.low + x.medium + x.high + x.critical));
+  const sevs = [['critical', 'CRITICAL'], ['high', 'HIGH'], ['medium', 'MEDIUM'], ['low', 'LOW']];
+  const bars = h('div', { class: 'bars' + (d.perDay.length > 31 ? ' dense' : '') }, d.perDay.map((x, i) => {
+    const total = x.low + x.medium + x.high + x.critical;
+    const dt = new Date(x.day + 'T00:00:00');
+    const we = dt.getDay() === 0 || dt.getDay() === 6;
+    // with many days only every 7th date is written under the bars
+    const showLabel = d.perDay.length <= 31 || (d.perDay.length - 1 - i) % 7 === 0;
+    return h('div', { class: 'bar-col', title: `${x.day}: ${total} message(s)` + (total ? ' – ' + sevs.filter(([k]) => x[k]).map(([k, n]) => `${x[k]} ${n}`).join(', ') : '') },
+      h('div', { class: 'bar-n' }, total && d.perDay.length <= 31 ? String(total) : ''),
+      css(h('div', { class: 'bar' }, sevs.map(([k, n]) => x[k] ? css(h('div', { class: 'seg ' + n }), { flexGrow: x[k] }) : null)), { height: (total / max * 100) + '%' }),
+      h('div', { class: 'bar-x' + (we ? ' we' : '') }, showLabel ? `${pad(dt.getDate())}.${pad(dt.getMonth() + 1)}.` : ''));
+  }));
+  const range = h('select', { class: 'small-select', 'aria-label': 'Period', onchange: e => { sessionStorage.setItem('dashDays', e.target.value); route(); } },
+    [7, 14, 30, 90].map(n => h('option', { value: n, selected: n === days || null }, `last ${n} days`)));
+
+  // delivery: share of the recipient states
+  const parts = [['confirmed', 'confirmed', d.states.confirmed], ['received', 'shown, not confirmed yet', d.states.received],
+    ['pending', 'waiting (user offline)', d.states.pending], ['timeout', 'not confirmed (timeout)', d.states.timeout],
+    ['expired', 'not delivered', d.states.expired]];
+  const finished = d.states.confirmed + d.states.timeout + d.states.expired;
+  const rate = finished ? Math.round(d.states.confirmed / finished * 100) : null;
+  const dur = ms => ms == null ? '–' : ms < 60000 ? Math.round(ms / 1000) + ' s' : ms < 3600000 ? Math.round(ms / 60000) + ' min' : (ms / 3600000).toFixed(1) + ' h';
+  const delivery = h('div', {},
+    h('div', { class: 'kpis' },
+      h('div', {}, h('div', { class: 'l' }, 'confirmed'), h('div', { class: 'v' + (rate != null && rate < 90 ? ' warn' : '') }, rate == null ? '–' : rate + ' %')),
+      h('div', {}, h('div', { class: 'l' }, 'median to confirm'), h('div', { class: 'v' }, dur(d.confirmMedianMs))),
+      h('div', {}, h('div', { class: 'l' }, 'messages / recipients'), h('div', { class: 'v' }, `${d.messages} / ${d.recipients}`))),
+    d.recipients ? h('div', { class: 'stack' }, parts.map(([k, l, n]) => n ? css(h('div', { class: 'seg ' + k, title: `${l}: ${n}` }), { flexGrow: n }) : null)) : null,
+    h('ul', { class: 'legend col' }, parts.map(([k, l, n]) => h('li', {}, h('span', { class: 'sw ' + k }), h('span', { class: 'grow' }, l), h('b', {}, String(n))))));
+
+  // small ranked lists; a click opens the Messages page with that filter
+  const filterLink = (label, filter) => h('a', { href: '#messages', title: label, onclick: () => sessionStorage.setItem('msgFilter', JSON.stringify(filter)) }, label);
+  const senders = d.topSenders.length
+    ? h('ul', { class: 'ranked' }, d.topSenders.map(x => h('li', {}, filterLink(x.sender, { sender: x.sender }), h('span', { class: 'n' }, String(x.count)))))
+    : h('div', { class: 'empty' }, 'no messages');
+  const missedList = d.missed.length
+    ? h('ul', { class: 'ranked' }, d.missed.map(x => h('li', {}, filterLink(x.upn, { user: x.upn }),
+        h('span', { class: 'n' }, [x.timeout ? x.timeout + ' timeout' : '', x.expired ? x.expired + ' not delivered' : ''].filter(Boolean).join(' · ')))))
+    : h('div', { class: 'empty' }, 'Everybody got and confirmed their messages.');
+  const versions = d.versions.length
+    ? h('ul', { class: 'ranked' }, d.versions.map(v => h('li', {}, h('a', { href: '#online', class: 'mono' }, v.version),
+        h('span', { class: 'n' }, `${v.count} `, v.older ? st('pending', 'older') : st('approved', 'current')))))
+    : h('div', { class: 'empty' }, 'no client online');
+
   render(
     h('h1', {}, 'Overview'),
-    o.groupsError ? h('div', { class: 'notice bad' }, 'groups.json: ', o.groupsError) : null,
-    o.accessActive ? null : h('div', { class: 'notice warn' }, 'The access list is off – the web admin can be reached from every address. ', h('a', { href: '#access' }, 'Set up the access list')),
+    band,
     h('div', { class: 'cards' },
       card(o.pending, 'waiting for approval', '#registrations', o.pending > 0),
       card(o.usersOnline, 'users online', '#online'),
@@ -232,13 +378,22 @@ pages.overview = async () => {
       card(o.messages24h, 'messages (24 h)', '#messages'),
       card(o.groups, 'groups', '#groups'),
       card(o.sound ? 'yes' : 'no', 'alarm sound set', '#settings')),
-    h('h2', {}, 'Server'),
-    h('table', { class: 'kv' }, h('tbody', {},
-      [['Computer', s.machine], ['Version', s.version], ['UDP port (clients, senders)', s.udpPort], ['Web admin port (HTTPS)', s.webPort],
-       ['Server key fingerprint', h('span', { class: 'mono' }, s.fingerprint)],
-       ['Web certificate (SHA-256)', h('span', { class: 'mono' }, s.certificate || '–')],
-       ['Data folder', h('span', { class: 'mono' }, s.dataDir)]]
-        .map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v))))));
+    h('div', { class: 'dash-grid' },
+      h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Messages per day'), range),
+        d.messages ? bars : h('div', { class: 'empty' }, `No messages in the last ${d.days} days.`),
+        h('ul', { class: 'legend' }, sevs.slice().reverse().map(([, n]) => h('li', {}, h('span', { class: 'sw ' + n }), n)))),
+      h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, 'Delivery'), h('span', { class: 'muted small' }, `last ${d.days} days`)), delivery)),
+    h('div', { class: 'dash-grid three' },
+      h('section', { class: 'panel' }, h('h2', {}, 'Top senders'), senders),
+      h('section', { class: 'panel' }, h('h2', {}, 'Missed by user'), missedList),
+      h('section', { class: 'panel' }, h('h2', {}, 'Client versions online'), versions)),
+    h('section', { class: 'panel' }, h('h2', {}, 'Server'),
+      h('table', { class: 'kv' }, h('tbody', {},
+        [['Computer', s.machine], ['Version', s.version], ['UDP port (clients, senders)', s.udpPort], ['Web admin port (HTTPS)', s.webPort],
+         ['Server key fingerprint', h('span', { class: 'mono' }, s.fingerprint)],
+         ['Web certificate (SHA-256)', h('span', { class: 'mono' }, s.certificate || '–')],
+         ['Data folder', h('span', { class: 'mono' }, s.dataDir)]]
+          .map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v)))))));
 };
 
 // ------------------------------------------------------------------------------------------------ registrations
@@ -248,54 +403,102 @@ pages.overview = async () => {
  */
 pages.registrations = async () => {
   const status = sessionStorage.getItem('regFilter') || 'pending';
-  const filter = h('select', { onchange: e => { sessionStorage.setItem('regFilter', e.target.value); route(); } },
+  const filter = h('select', { 'aria-label': 'Status', onchange: e => { sessionStorage.setItem('regFilter', e.target.value); route(); } },
     ['pending', 'approved', 'rejected', 'all'].map(x => h('option', { value: x, selected: x === status || null }, x)));
   const search = h('input', { type: 'search', placeholder: 'Filter (name, computer, ID) …', value: sessionStorage.getItem('regSearch') || '' });
   const regs = await api('GET', '/registrations?status=' + status);
   const body = h('tbody');
+  const selected = new Set();
+  let shown = [];
+  const all = h('input', { type: 'checkbox', title: 'Select all shown', 'aria-label': 'Select all shown' });
+  const bulkInfo = h('span', { class: 'bulk-n' });
+  // bulk action on the selected registrations, after a confirmation that lists them
+  const runBulk = (action, btn) => guarded(async () => {
+    const list = regs.filter(r => selected.has(r.keyId));
+    const verb = { approve: 'Approve', reject: 'Reject', delete: 'Delete' }[action];
+    if (!await ask([h('p', {}, `${verb} ${list.length} registration(s)?`),
+        h('ul', { class: 'ask-list' }, list.slice(0, 12).map(r => h('li', {}, `${r.identity} (${r.machine})`)),
+          list.length > 12 ? h('li', { class: 'muted' }, `… and ${list.length - 12} more`) : null),
+        action === 'delete' ? h('p', { class: 'muted' }, 'A deleted client that registers again must be approved again.') : null],
+      verb, action === 'approve' ? 'ok' : action === 'delete' ? 'danger' : 'primary')) return;
+    const r = await api('POST', '/registrations/bulk', { action, keyIds: list.map(x => x.keyId) });
+    toast(`${r.done} registration(s) ${action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'deleted'}`);
+    route();
+  }, btn);
+  const bulk = h('div', { class: 'bulk-bar', hidden: true }, bulkInfo,
+    h('button', { class: 'ok', onclick: e => runBulk('approve', e.target) }, 'Approve'),
+    h('button', { onclick: e => runBulk('reject', e.target) }, 'Reject'),
+    h('button', { class: 'danger', onclick: e => runBulk('delete', e.target) }, 'Delete'),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'mini', onclick: () => { selected.clear(); fill(); } }, 'Clear selection'));
+  const sync = () => {
+    bulk.hidden = selected.size === 0;
+    bulkInfo.textContent = `${selected.size} selected`;
+    all.checked = shown.length > 0 && shown.every(r => selected.has(r.keyId));
+    all.indeterminate = !all.checked && shown.some(r => selected.has(r.keyId));
+  };
+  all.addEventListener('change', () => { const on = all.checked; shown.forEach(r => on ? selected.add(r.keyId) : selected.delete(r.keyId)); fill(); });
+  // single actions
+  const decide = (r, a) => async () => { await api('POST', `/registrations/${r.keyId}/${a}`); toast(`${r.identity}: ${a === 'approve' ? 'approved' : 'rejected'}`); route(); };
+  const remove = r => async () => {
+    if (!await ask(`Delete the registration of ${r.identity} (${r.machine})? If this client registers again, it must be approved again.`, 'Delete', 'danger')) return;
+    await api('DELETE', `/registrations/${r.keyId}`); toast('deleted'); route();
+  };
+  // compare the key fingerprint with the one the client shows, then decide
+  const compare = r => {
+    const d = modal('Compare the key fingerprint', [
+      h('table', { class: 'kv' }, h('tbody', {},
+        [['Identity', r.identity], ['Type', r.kind], ['Computer', r.machine], ['Windows user', r.osUser || '–'], ['ID', h('span', { class: 'mono' }, r.shortId)],
+         ['Status', st(r.status)], ['Registered', fmt(r.createdAt)], ['Last address', r.lastAddress || '–']].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v))))),
+      h('div', { class: 'fp-big' }, String(r.fingerprint || '').split(/\s+/).filter(Boolean).map(g => h('span', {}, g))),
+      h('p', { class: 'muted small' }, r.kind === 'sender'
+        ? 'On the sending computer: "mrsend info" shows the fingerprint (mrsend also prints it while it waits for the approval).'
+        : 'On the client: right-click the tray icon → About. All groups must match – otherwise the request does not come from this computer.')],
+      [h('button', { class: 'danger', onclick: () => { d.closeModal(); guarded(decide(r, 'reject')); } }, 'Does not match – reject'),
+       r.status !== 'approved' ? h('button', { class: 'ok', onclick: () => { d.closeModal(); guarded(decide(r, 'approve')); } }, 'Matches – approve')
+         : h('button', { onclick: () => d.closeModal() }, 'Close')]);
+  };
   // (re)fills the table from regs with the text filter applied; runs on every keystroke
   const fill = () => {
     const q = search.value.trim().toLowerCase();
     sessionStorage.setItem('regSearch', search.value);
-    body.replaceChildren(...regs
-      .filter(r => !q || [r.identity, r.machine, r.osUser, r.shortId, r.lastAddress].join(' ').toLowerCase().includes(q))
-      .map(r => {
-        // act(): small row button; decide(a): handler for approve / reject that reloads the page afterwards
-        const act = (label, cls, fn) => h('button', { class: 'mini ' + cls, onclick: e => guarded(fn, e.target) }, label);
-        const decide = a => async () => { await api('POST', `/registrations/${r.keyId}/${a}`); toast(`${r.identity}: ${a === 'approve' ? 'approved' : 'rejected'}`); route(); };
-        return h('tr', {},
-          h('td', {}, st(r.status === 'pending' ? 'pending' : r.status)),
-          h('td', {}, r.kind),
-          h('td', {}, h('span', { class: 'dot' + (r.online ? ' on' : ''), title: r.online ? 'online' : 'offline' }), ' ', r.identity),
-          h('td', {}, r.machine, h('div', { class: 'small muted' }, r.osUser)),
-          h('td', { class: 'mono' }, r.shortId, h('div', { class: 'fp', title: 'key fingerprint' }, r.fingerprint)),
-          h('td', { class: 'nowrap' }, fmt(r.createdAt)),
-          h('td', { class: 'nowrap' }, ago(r.lastSeen), h('div', { class: 'small muted' }, r.lastAddress || '')),
-          h('td', { class: 'nowrap' },
-            r.status !== 'approved' ? act('Approve', 'ok', decide('approve')) : null, ' ',
-            r.status !== 'rejected' ? act('Reject', 'danger', decide('reject')) : null, ' ',
-            act('Delete', '', async () => {
-              if (!confirm(`Delete the registration of ${r.identity} (${r.machine})?\nIf this client registers again, it must be approved again.`)) return;
-              await api('DELETE', `/registrations/${r.keyId}`); toast('deleted'); route();
-            })));
-      }));
-    if (!body.children.length) body.append(h('tr', {}, h('td', { colspan: 8, class: 'muted' }, 'none')));
+    shown = regs.filter(r => !q || [r.identity, r.machine, r.osUser, r.shortId, r.lastAddress].join(' ').toLowerCase().includes(q));
+    body.replaceChildren(...shown.map(r => {
+      const tr = h('tr', { class: selected.has(r.keyId) ? 'sel' : null });
+      const box = h('input', { type: 'checkbox', 'aria-label': 'Select ' + r.identity, checked: selected.has(r.keyId),
+        onchange: e => { e.target.checked ? selected.add(r.keyId) : selected.delete(r.keyId); tr.classList.toggle('sel', e.target.checked); sync(); } });
+      tr.append(
+        h('td', { class: 'chk' }, box),
+        h('td', {}, st(r.status)),
+        h('td', {}, r.kind),
+        h('td', {}, h('span', { class: 'dot' + (r.online ? ' on' : ''), title: r.online ? 'online' : 'offline' }), ' ', r.identity),
+        h('td', {}, r.machine, h('div', { class: 'small muted' }, r.osUser)),
+        h('td', { class: 'mono' }, r.shortId, h('div', { class: 'fp', title: 'key fingerprint' }, r.fingerprint)),
+        h('td', { class: 'nowrap' }, fmt(r.createdAt)),
+        h('td', { class: 'nowrap' }, ago(r.lastSeen), h('div', { class: 'small muted' }, r.lastAddress || '')),
+        h('td', { class: 'nowrap actions' },
+          r.status === 'pending' ? h('button', { class: 'mini ok', onclick: e => guarded(decide(r, 'approve'), e.target) }, 'Approve') : null,
+          rowMenu([
+            ['Compare fingerprint …', async () => compare(r)],
+            r.status === 'rejected' ? ['Approve', decide(r, 'approve')] : null,
+            r.status !== 'rejected' ? ['Reject', decide(r, 'reject')] : null,
+            ['Delete …', remove(r), 'danger']])));
+      return tr;
+    }));
+    if (!shown.length) body.append(h('tr', {}, h('td', { colspan: 9, class: 'empty' },
+      q ? 'Nothing matches the filter.' : status === 'pending' ? 'No registration is waiting for approval.' : 'none')));
+    sync();
   };
   search.addEventListener('input', fill);
-  const pendingCount = regs.filter(r => r.status === 'pending').length;
   render(
     h('h1', {}, 'Approvals'),
     h('p', { class: 'muted' }, 'New clients and senders register with their own key and must be approved before they receive or send messages. ',
-      'Compare the key fingerprint with the one the client shows (tray → About) if in doubt.'),
-    h('div', { class: 'toolbar' }, filter, search, h('span', { class: 'grow' }),
-      status === 'pending' && pendingCount > 1 ? h('button', { class: 'ok', onclick: e => guarded(async () => {
-        if (!confirm(`Approve all ${pendingCount} waiting registrations?`)) return;
-        // one request per registration, one after the other (there is no bulk endpoint)
-        for (const r of regs.filter(x => x.status === 'pending')) await api('POST', `/registrations/${r.keyId}/approve`);
-        toast('all approved'); route();
-      }, e.target) }, 'Approve all') : null,
-      h('button', { onclick: route }, 'Refresh')),
-    table(['Status', 'Type', 'Identity', 'Computer / Windows user', 'ID / key', 'Registered', 'Last seen', ''], body));
+      'If in doubt, compare the key fingerprint (⋯ → Compare fingerprint) with the one the client shows. Tick several rows to decide on them at once.'),
+    h('div', { class: 'toolbar' }, filter, search, h('span', { class: 'grow' }), h('button', { onclick: route }, 'Refresh')),
+    bulk,
+    h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', { class: 'chk' }, all), ['Status', 'Type', 'Identity', 'Computer / Windows user', 'ID / key', 'Registered', 'Last seen', ''].map(x => h('th', {}, x)))),
+      body)));
   fill();
 };
 
@@ -368,57 +571,99 @@ pages.online = async () => {
 const stateLabel = { pending: 'open', received: 'received', confirmed: 'confirmed', timeout: 'timeout', expired: 'not delivered' };
 const reasonLabel = { confirmed: 'confirmed', timeout: 'timeout', dismissed: 'confirmed elsewhere' };
 
-/** Messages: the newest 300 messages (optionally only those to one user); a click on a row shows its details below. */
+/** Messages: the history in pages of 50 with search and filters (severity, state, sender, user); a click on a row opens its details. */
 pages.messages = async () => {
-  const user = h('input', { type: 'search', placeholder: 'only messages to user (UPN) …', value: sessionStorage.getItem('msgUser') || '' });
-  const detail = h('div', { class: 'detail' });
+  // filters live in sessionStorage (msgFilter); the Overview links set sender or user there before opening this page
+  let f = {};
+  try { f = JSON.parse(sessionStorage.getItem('msgFilter') || '{}') || {}; } catch { f = {}; }
+  const old = sessionStorage.getItem('msgUser');   // filter key of version 1.5.8 and older
+  if (old && !f.user) f.user = old;
+  sessionStorage.removeItem('msgUser');
+  let offset = 0;
+  const pageSize = 50;
+  const q = h('input', { type: 'search', class: 'search-wide', placeholder: 'Search title, text, recipients, sender …', value: f.q || '' });
+  const severity = h('select', { 'aria-label': 'Severity' }, h('option', { value: '' }, 'all severities'),
+    ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(x => h('option', { value: x, selected: x === f.severity || null }, x)));
+  const state = h('select', { 'aria-label': 'State' }, [['', 'all states'], ['open', 'not confirmed yet'], ['confirmed', 'all confirmed'],
+    ['timeout', 'with timeout'], ['expired', 'with not delivered']].map(([v, l]) => h('option', { value: v, selected: v === (f.state || '') || null }, l)));
+  const sender = h('select', { 'aria-label': 'Sender' }, h('option', { value: '' }, 'all senders'));
+  const user = h('input', { type: 'search', placeholder: 'to user (UPN)', value: f.user || '' });
+  const reset = h('button', { class: 'mini', onclick: () => { sessionStorage.removeItem('msgFilter'); route(); } }, 'Reset filters');
   const body = h('tbody');
-  const load = async () => {
-    sessionStorage.setItem('msgUser', user.value.trim());
-    const list = await api('GET', '/messages?limit=300' + (user.value.trim() ? '&user=' + encodeURIComponent(user.value.trim()) : ''));
-    body.replaceChildren(...(list.length ? list.map(m => {
-      const tr = h('tr', { class: 'click', onclick: () => {
-        body.querySelectorAll('tr').forEach(x => x.classList.remove('sel'));
-        tr.classList.add('sel');
-        guarded(() => showMessage(m.id, detail));
-      } },
+  const info = h('span', { class: 'muted' });
+  const prev = h('button', { onclick: () => { offset = Math.max(0, offset - pageSize); guarded(load); } }, '‹ Newer');
+  const next = h('button', { onclick: () => { offset += pageSize; guarded(load); } }, 'Older ›');
+  let sendersLoaded = false;
+  const current = () => ({ q: q.value.trim(), severity: severity.value, state: state.value,
+    sender: sendersLoaded ? sender.value : f.sender || '', user: user.value.trim() });
+  async function load() {
+    const c = current();
+    sessionStorage.setItem('msgFilter', JSON.stringify(c));
+    const qs = new URLSearchParams({ ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), offset, limit: pageSize });
+    const r = await api('GET', '/messages/search?' + qs);
+    if (!sendersLoaded) {
+      sendersLoaded = true;
+      sender.append(...r.senders.map(x => h('option', { value: x.sender, selected: x.sender === c.sender || null }, `${x.sender} (${x.count})`)));
+      if (c.sender && !r.senders.some(x => x.sender === c.sender)) sender.append(h('option', { value: c.sender, selected: true }, c.sender));
+    }
+    const filtered = Object.values(c).some(Boolean);
+    reset.hidden = !filtered;
+    body.replaceChildren(...(r.items.length ? r.items.map(m => h('tr', { class: 'click', onclick: () => guarded(() => showMessage(m.id)) },
         h('td', { class: 'nowrap' }, fmt(m.createdAt)), h('td', {}, sev(m.severity)),
         h('td', {}, m.fromLabel || m.sender, m.fromLabel ? h('div', { class: 'small muted' }, m.sender) : null),
         h('td', {}, m.targets),
         h('td', {}, h('b', {}, m.title || ''), h('div', { class: 'small muted' }, m.preview)),
-        h('td', { class: 'nowrap' }, `${m.confirmed}/${m.recipients} confirmed`,
+        h('td', { class: 'nowrap' }, deliveryPill(m),
           h('div', { class: 'small muted' }, [m.received ? `${m.received} received` : '', m.pending ? `${m.pending} open` : '',
-            m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · '))));
-      return tr;
-    }) : [h('tr', {}, h('td', { colspan: 6, class: 'muted' }, 'no messages'))]));
-  };
-  user.addEventListener('change', () => guarded(load));
-  render(h('h1', {}, 'Messages'),
-    h('div', { class: 'toolbar' }, user, h('button', { onclick: () => guarded(load) }, 'Refresh'), h('span', { class: 'grow' }), h('a', { href: '#send' }, 'Send message …')),
-    table(['Sent', 'Severity', 'From', 'To', 'Title / text', 'Status'], body), detail);
+            m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · ')))))
+      : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, filtered ? 'No message matches the filters.' : 'No messages yet. ',
+          filtered ? null : h('a', { href: '#send' }, 'Send one')))]));
+    info.textContent = r.total ? `${r.offset + 1}–${r.offset + r.items.length} of ${r.total}` : '';
+    prev.disabled = r.offset === 0;
+    next.disabled = r.offset + r.items.length >= r.total;
+  }
+  let timer = null;
+  const reload = () => { offset = 0; guarded(load); };
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(reload, 300); });
+  user.addEventListener('change', reload);
+  [severity, state, sender].forEach(x => x.addEventListener('change', reload));
+  render(h('div', { class: 'page-head' }, h('h1', {}, 'Messages'), h('a', { class: 'button primary', href: '#send' }, 'Send message')),
+    h('div', { class: 'toolbar filters' }, q, severity, state, sender, user, reset, h('span', { class: 'grow' }), h('button', { onclick: () => guarded(load) }, 'Refresh')),
+    table(['Sent', 'Severity', 'From', 'To', 'Title / text', 'Status'], body),
+    h('div', { class: 'pager' }, info, h('span', { class: 'grow' }), prev, next));
   await load();
 };
+/** Delivery state of a history row as one pill: green when all confirmed, red with timeouts or not delivered, else yellow. */
+function deliveryPill(m) {
+  const text = `${m.confirmed}/${m.recipients} confirmed`;
+  if (m.recipients && m.confirmed === m.recipients) return st('confirmed', text);
+  if (m.timeouts || m.expired) return st('rejected', text);
+  return st('pending', text);
+}
 
 /**
- * Shows one message with its text and the delivery state per recipient and per client.
+ * Shows one message in a dialog: its text and the delivery state per recipient and per client.
  * @param {string} id message id
- * @param {HTMLElement} target container that receives the detail panel (scrolled into view)
  */
-async function showMessage(id, target) {
+async function showMessage(id) {
   const m = await api('GET', '/messages/' + encodeURIComponent(id));
-  target.replaceChildren(h('div', { class: 'panel' },
-    h('h2', { style: null }, m.title || '(no title)', ' ', sev(m.severity)),
-    h('p', { class: 'muted' }, `ID ${m.id} · ${fmt(m.createdAt)} · from ${m.fromLabel ? m.fromLabel + ' (' + m.sender + ')' : m.sender} · to ${m.targets} · `,
-      m.timeout ? `display time ${m.timeout} s` : 'shown until confirmed', ` · delivery until ${fmt(m.expiresAt)}`),
+  modal(m.title || '(no title)', [
+    h('div', { class: 'msg-meta' }, sev(m.severity),
+      h('span', {}, fmt(m.createdAt)),
+      h('span', {}, 'from ', h('b', {}, m.fromLabel || m.sender), m.fromLabel ? ` (${m.sender})` : ''),
+      h('span', {}, 'to ', h('b', {}, m.targets)),
+      h('span', {}, m.timeout ? `display time ${m.timeout} s` : 'shown until confirmed'),
+      h('span', {}, `delivery until ${fmt(m.expiresAt)}`)),
     h('pre', { class: 'text' }, m.text),
-    h('h2', {}, 'Recipients'),
+    h('h3', {}, 'Recipients'),
     table(['User', 'State', 'Received', 'Confirmed', 'Clients'], m.recipients.map(r => h('tr', {},
       h('td', {}, r.upn), h('td', {}, st(r.state, stateLabel[r.state])),
       h('td', { class: 'nowrap' }, fmt(r.receivedAt)), h('td', { class: 'nowrap' }, fmt(r.confirmedAt)),
       h('td', { class: 'small' }, r.clients.length ? r.clients.map(c => h('div', {},
         h('b', {}, c.machine), ': sent ', fmt(c.sentAt), ' · received ', fmt(c.receivedAt),
-        c.closedAt ? ` · closed ${fmt(c.closedAt)} (${reasonLabel[c.closeReason] || c.closeReason})` : '')) : h('span', { class: 'muted' }, 'not sent yet (offline)')))))));
-  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        c.closedAt ? ` · closed ${fmt(c.closedAt)} (${reasonLabel[c.closeReason] || c.closeReason})` : '')) : h('span', { class: 'muted' }, 'not sent yet (offline)'))))),
+    h('div', { class: 'small muted' }, 'ID ', h('span', { class: 'mono' }, m.id))],
+    [h('button', { onclick: e => e.target.closest('dialog').closeModal() }, 'Close')], 'wide');
 }
 
 // ------------------------------------------------------------------------------------------------ send

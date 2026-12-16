@@ -914,11 +914,14 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 |---|---|
 | `GET /me` | caller, address, server machine, version, UDP / web port, key fingerprint, certificate thumbprint, data folder |
 | `GET /overview` | counts: pending, approved clients and senders, sessions and users online, messages in 24 h, groups (+ error), access list active, sound set |
+| `GET /dashboard?days=` | statistics of the last 7 to 90 days (default 14) for the Overview: messages per calendar day (server time) by severity, recipients by state, median time to confirm, top 5 senders, top 5 users with timeout / not delivered, online clients by version (`older` = below the offered update, or below the server version without one) |
 | `GET /registrations?status=` | registrations with fingerprint and online flag |
 | `POST /registrations/{keyId}/approve` and `/reject` | set status (audited) |
 | `DELETE /registrations/{keyId}` | delete registration and its sessions (audited) |
+| `POST /registrations/bulk` | `{ action: approve\|reject\|delete, keyIds: [...] }` for several registrations; unknown keys are skipped, every one is audited; returns `done` |
 | `GET /sessions?all=` | online (or all) sessions |
 | `GET /messages?limit=&user=` | history (1 to 2000, default 200) with per-state counts and a 160-character preview |
+| `GET /messages/search?q=&severity=&sender=&user=&state=&offset=&limit=` | one page (10 to 200, default 50) of the history with `total` and the senders for the filter; `q` searches title, text, recipients, sender, label and id (`%` and `_` literal); `state` = `open` (a recipient not final), `confirmed` (all confirmed), `timeout`, `expired` (at least one recipient) |
 | `GET /messages/{id}` | message with recipients and per-client delivery state |
 | `POST /send` | send (`to`, `title`, `text`, `severity`, `timeout`, `format`, `from`) as `web:<account>` (audited) |
 | `GET /groups`, `PUT /groups` | groups with resolved members / save `groups.json` (names `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, members checked; `.bak` kept; audited) |

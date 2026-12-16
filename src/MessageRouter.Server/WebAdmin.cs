@@ -341,6 +341,23 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
     /// <summary>200 with <paramref name="o"/> as JSON.</summary>
     private static IResult Ok(object o) => Results.Json(o, Json);
+
+    /// <summary>One message as a row of the history list, with the number of recipients per state.</summary>
+    private static object MessageSummary(Db db, MessageRow m)
+    {
+        var rec = db.Recipients(m.Id);
+        return new
+        {
+            m.Id, m.CreatedAt, m.Sender, m.FromLabel, m.Targets, m.Title, severity = m.Severity.Upper(), timeout = m.TimeoutSec,
+            preview = Markup.ToPlain(m.Text).ReplaceLineEndings(" ") is var p && p.Length > 160 ? p[..160] + "…" : p,
+            recipients = rec.Count,
+            confirmed = rec.Count(r => r.State == RecipientStates.Confirmed),
+            received = rec.Count(r => r.State == RecipientStates.Received),
+            pending = rec.Count(r => r.State == RecipientStates.Pending),
+            timeouts = rec.Count(r => r.State == RecipientStates.Timeout),
+            expired = rec.Count(r => r.State == RecipientStates.Expired),
+        };
+    }
     /// <summary>Error response <c>{ error }</c>; app.js shows the text in a toast or notice.</summary>
     private static IResult Bad(string error, int status = 400) => Results.Json(new { error }, Json, statusCode: status);
 
@@ -396,6 +413,66 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             });
         });
 
+        // GET /api/dashboard?days=N - statistics of the last N days (7..90, default 14) for the Overview page.
+        // Response: { days, from, perDay: [ { day: "yyyy-MM-dd" (server time), low, medium, high, critical } ], messages,
+        //             recipients, states: { confirmed, received, pending, timeout, expired }, confirmMedianMs,
+        //             topSenders: [ { sender, count } ], missed: [ { upn, timeout, expired } ],
+        //             versions: [ { version, count, older } ], serverVersion }
+        api.MapGet("/dashboard", (int? days) =>
+        {
+            int n = Math.Clamp(days ?? 14, 7, 90);
+            var today = DateTime.Now.Date;
+            var first = today.AddDays(-(n - 1));
+            long from = new DateTimeOffset(first).ToUnixTimeMilliseconds(), to = Protocol.Now + 1;
+            // one bucket per calendar day (server time); a day without messages still gets its (empty) bar
+            var buckets = Enumerable.Range(0, n).Select(i => first.AddDays(i)).ToDictionary(d => d, _ => new int[4]);
+            foreach (var (at, sev) in db.MessageTimes(from))
+            {
+                var d = DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime.Date;
+                if (!buckets.TryGetValue(d, out var c)) continue;
+                int i = Enum.TryParse<Severity>(sev, out var sv) ? sv switch { Severity.Low => 0, Severity.Medium => 1, Severity.High => 2, _ => 3 } : 1;
+                c[i]++;
+            }
+            var states = db.RecipientStateCounts(from, to);
+            int St(string k) => states.TryGetValue(k, out var v) ? v : 0;
+            var delays = db.ConfirmDelays(from, to);
+            delays.Sort();
+            var offer = _h.Server.Update.Current;
+            string newest = offer?.Version ?? AppInfo.Version;
+            return Ok(new
+            {
+                days = n,
+                from,
+                perDay = buckets.OrderBy(x => x.Key).Select(x => new
+                {
+                    day = x.Key.ToString("yyyy-MM-dd"), low = x.Value[0], medium = x.Value[1], high = x.Value[2], critical = x.Value[3],
+                }),
+                messages = buckets.Values.Sum(c => c.Sum()),
+                recipients = states.Values.Sum(),
+                states = new
+                {
+                    confirmed = St(RecipientStates.Confirmed), received = St(RecipientStates.Received), pending = St(RecipientStates.Pending),
+                    timeout = St(RecipientStates.Timeout), expired = St(RecipientStates.Expired),
+                },
+                confirmMedianMs = delays.Count == 0 ? (long?)null : delays[delays.Count / 2],
+                topSenders = db.MessageCounts(from, to).GroupBy(x => x.Sender, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => new { sender = g.Key, count = g.Sum(x => x.Count) }).OrderByDescending(x => x.count).Take(5),
+                missed = db.MissedByUser(from, to).GroupBy(x => x.Upn)
+                    .Select(g => new
+                    {
+                        upn = g.Key,
+                        timeout = g.Where(x => x.State == RecipientStates.Timeout).Sum(x => x.Count),
+                        expired = g.Where(x => x.State == RecipientStates.Expired).Sum(x => x.Count),
+                    })
+                    .OrderByDescending(x => x.timeout + x.expired).Take(5),
+                // online clients by version; older = below the offered update (or below the server version if none is offered)
+                versions = db.OnlineSessions().GroupBy(x => string.IsNullOrEmpty(x.Version) ? "?" : x.Version)
+                    .Select(g => new { version = g.Key, count = g.Count(), older = g.Key == "?" || AppInfo.IsNewer(newest, g.Key) })
+                    .OrderByDescending(x => x.count),
+                serverVersion = AppInfo.Version,
+            });
+        });
+
         // -------------------------------------------------------------------------- registrations
         // GET /api/registrations?status=pending|approved|rejected|all - registered client and sender keys (Approvals page).
         // Response: [ { keyId, shortId, kind, identity, machine, osUser, status, createdAt, decidedAt, lastSeen, lastAddress, fingerprint, online } ]
@@ -422,6 +499,26 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             return Ok(new { ok = true });
         });
 
+        // POST /api/registrations/bulk - approve, reject or delete several registrations at once.
+        // Body: BulkRequest { action: approve|reject|delete, keyIds: [...] }. Response: { ok: true, done: N } (unknown keys are skipped).
+        api.MapPost("/registrations/bulk", (HttpContext ctx, BulkRequest req) =>
+        {
+            var keys = (req.KeyIds ?? []).Distinct().ToList();
+            if (req.Action is not ("approve" or "reject" or "delete")) return Bad("Unknown action.");
+            if (keys.Count == 0) return Bad("Nothing selected.");
+            int done = 0;
+            foreach (var k in keys)
+            {
+                var r = db.GetRegistration(k);
+                if (r is null) continue;
+                if (req.Action == "delete") db.DeleteRegistration(r.KeyId);
+                else db.SetStatus(r.KeyId, req.Action == "approve" ? RegStatus.Approved : RegStatus.Rejected);
+                Audit(ctx, $"{(req.Action == "delete" ? "deleted" : req.Action)} {r.Kind} {r.ShortId} {r.Identity} ({r.Machine})");
+                done++;
+            }
+            return Ok(new { ok = true, done });
+        });
+
         // DELETE /api/registrations/{keyId} - forget a registration (the client must register and be approved again).
         // Response: { ok: true }; 404 if unknown.
         api.MapDelete("/registrations/{keyId}", (HttpContext ctx, string keyId) =>
@@ -446,21 +543,25 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         // Response: [ { id, createdAt, sender, fromLabel, targets, title, severity, timeout, preview, recipients,
         //              confirmed, received, pending, timeouts, expired } ] - preview: plain text, at most 160 characters.
         api.MapGet("/messages", (int? limit, string? user) =>
-            Ok(db.History(Math.Clamp(limit ?? 200, 1, 2000), string.IsNullOrWhiteSpace(user) ? null : user.Trim()).Select(m =>
+            Ok(db.History(Math.Clamp(limit ?? 200, 1, 2000), string.IsNullOrWhiteSpace(user) ? null : user.Trim()).Select(m => MessageSummary(db, m))));
+
+        // GET /api/messages/search?q=&severity=&sender=&user=&state=&offset=&limit= - one page of the history with filters
+        // (Messages page). state: open|confirmed|timeout|expired; limit 10..200 (default 50).
+        // Response: { total, offset, limit, items: [ same as GET /api/messages ], senders: [ { sender, count } ] }
+        api.MapGet("/messages/search", (string? q, string? severity, string? sender, string? user, string? state, int? offset, int? limit) =>
+        {
+            Severity? sev = Enum.TryParse<Severity>(severity, true, out var sv) ? sv : null;
+            var f = new HistoryFilter(q, sev, string.IsNullOrWhiteSpace(sender) ? null : sender, string.IsNullOrWhiteSpace(user) ? null : user,
+                                      state is "open" or "confirmed" or "timeout" or "expired" ? state : null);
+            int lim = Math.Clamp(limit ?? 50, 10, 200), off = Math.Max(0, offset ?? 0);
+            var list = db.SearchHistory(f, off, lim, out int total);
+            return Ok(new
             {
-                var rec = db.Recipients(m.Id);
-                return new
-                {
-                    m.Id, m.CreatedAt, m.Sender, m.FromLabel, m.Targets, m.Title, severity = m.Severity.Upper(), timeout = m.TimeoutSec,
-                    preview = Markup.ToPlain(m.Text).ReplaceLineEndings(" ") is var p && p.Length > 160 ? p[..160] + "…" : p,
-                    recipients = rec.Count,
-                    confirmed = rec.Count(r => r.State == RecipientStates.Confirmed),
-                    received = rec.Count(r => r.State == RecipientStates.Received),
-                    pending = rec.Count(r => r.State == RecipientStates.Pending),
-                    timeouts = rec.Count(r => r.State == RecipientStates.Timeout),
-                    expired = rec.Count(r => r.State == RecipientStates.Expired),
-                };
-            })));
+                total, offset = off, limit = lim,
+                items = list.Select(m => MessageSummary(db, m)),
+                senders = db.Senders().Select(x => new { sender = x.Sender, count = x.Count }),
+            });
+        });
 
         // GET /api/messages/{id} - one message with the delivery state per recipient and per client (same data as a sender's query).
         // Response: { id, createdAt, sender, fromLabel, targets, title, text, format, severity, timeout, expiresAt, recipients: [...] }; 404 if unknown.
@@ -1284,6 +1385,14 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             To = string.Join(", ", SupportMailSettings.SplitAddresses(r.To)),
         };
         return s.Validate() is { } e ? (null, e) : (s, null);
+    }
+
+    /// <summary>Body of POST /api/registrations/bulk.</summary>
+    public sealed class BulkRequest
+    {
+        /// <summary>approve, reject or delete.</summary>
+        public string? Action { get; set; }
+        public List<string>? KeyIds { get; set; }
     }
 
     /// <summary>Body of PUT /api/sendrights: the complete new rule list.</summary>
