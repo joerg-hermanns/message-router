@@ -537,6 +537,13 @@ not reachable · 3 sender not approved · 4 not delivered in time (`--wait`).
 [red]red[/red]   colours: red, green, blue, orange, gray, purple        \*  = a literal *
 ```
 
+In the web admin (*Send message*) a bar above the text field puts these in for you – select text and click a
+button, or Ctrl+B / I / U; the preview shows the message as the client does.
+
+The pop-up grows with its text – wider for long lines (up to 45 % of the screen, at most 760 px), higher for more
+lines (up to 60 % of the screen, at most 640 px of text), then the text scrolls. The user can resize and move it;
+a pop-up moved or resized by hand stays where it is when others close.
+
 Links (`https://…`) can be clicked. Text is limited to 8000 characters (`maxTextLength`); a message must also fit
 into one UDP packet, which a text of more than about 9,900 umlauts or other non-ASCII characters does not.
 

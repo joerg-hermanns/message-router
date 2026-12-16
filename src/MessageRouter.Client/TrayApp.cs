@@ -265,7 +265,7 @@ internal sealed class TrayApp : ApplicationContext
         }
         // stacked upwards from the lower right corner; if the screen is full, cascade
         int bottom = area.Bottom - 8;
-        foreach (var other in _popups.Where(x => x != p && x.Visible && !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
+        foreach (var other in _popups.Where(x => x != p && x.Visible && !x.UserPlaced && !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
             bottom = Math.Min(bottom, other.Top - 8);
         int top = bottom - p.Height;
         if (top < area.Top) top = area.Top + 8 + (_popups.Count % 8) * 24;
@@ -274,13 +274,14 @@ internal sealed class TrayApp : ApplicationContext
 
     /// <summary>
     /// Re-stacks the corner popups from the bottom after one was closed, so no gaps remain. Popups that do not
-    /// fit any more keep their (cascaded) position; centered critical popups are not moved.
+    /// fit any more keep their (cascaded) position; centered critical popups and popups the user moved or resized
+    /// are not moved.
     /// </summary>
     private void Relayout()
     {
         var area = Screen.PrimaryScreen!.WorkingArea;
         int bottom = area.Bottom - 8;
-        foreach (var p in _popups.Where(x => !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
+        foreach (var p in _popups.Where(x => !x.UserPlaced && !(x.Entry.Severity == Severity.Critical && _cfg.CenterCritical)))
         {
             int top = bottom - p.Height;
             if (top < area.Top) break;

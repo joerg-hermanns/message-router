@@ -338,6 +338,81 @@ function renderMarkup(text, format) {
       }) : ' ')));
 }
 
+/**
+ * Formatting bar above a message text field: every button puts the markup into the text (around the selection, or
+ * with a placeholder that is selected for typing over). Clicking again on formatted text removes it. Ctrl+B / I / U
+ * work in the text field too. Changes go through execCommand('insertText'), so Ctrl+Z undoes them.
+ * @param {HTMLTextAreaElement} text
+ * @returns {HTMLElement & {setEnabled: Function}} div.md-toolbar
+ */
+function markupToolbar(text) {
+  // replaces [a, b) with s and selects [selA, selB) relative to a; fires "input" like typing
+  const put = (a, b, s, selA, selB) => {
+    text.focus();
+    text.setSelectionRange(a, b);
+    if (!document.execCommand('insertText', false, s)) { text.setRangeText(s, a, b); text.dispatchEvent(new Event('input')); }
+    text.setSelectionRange(a + selA, a + selB);
+  };
+  // inline: **…**, [red]…[/red]; spaces at the edges of the selection stay outside (a marker must touch text)
+  const wrap = (open, close, placeholder) => {
+    let a = text.selectionStart, b = text.selectionEnd;
+    const v = text.value;
+    while (a < b && /\s/.test(v[a])) a++;
+    while (b > a && /\s/.test(v[b - 1])) b--;
+    if (v.slice(a - open.length, a) === open && v.slice(b, b + close.length) === close)     // already formatted: remove
+      return put(a - open.length, b + close.length, v.slice(a, b), 0, b - a);
+    const inner = v.slice(a, b);
+    if (inner.startsWith(open) && inner.endsWith(close) && inner.length >= open.length + close.length)
+      return put(a, b, inner.slice(open.length, inner.length - close.length), 0, inner.length - open.length - close.length);
+    const body = inner || placeholder;
+    put(a, b, open + body + close, open.length, open.length + body.length);
+  };
+  const LINE_PREFIX = /^(\s*)(## |# |- |\* |• )/;
+  // block: "# ", "## ", "- " at the start of every selected line; all lines already have it: remove it
+  const lines = prefix => {
+    const v = text.value;
+    const a = v.lastIndexOf('\n', text.selectionStart - 1) + 1;
+    let b = v.indexOf('\n', Math.max(text.selectionEnd - (text.selectionEnd > text.selectionStart && v[text.selectionEnd - 1] === '\n' ? 1 : 0), a));
+    if (b < 0) b = v.length;
+    const ls = v.slice(a, b).split('\n');
+    const all = ls.every(l => l.trimStart().startsWith(prefix));
+    const out = ls.map(l => all ? l.replace(LINE_PREFIX, '$1') : !l.trim() && ls.length > 1 ? l : l.replace(LINE_PREFIX, '$1').replace(/^(\s*)/, '$1' + prefix)).join('\n');
+    put(a, b, out, ls.length === 1 ? out.length : 0, out.length);
+  };
+  // a rule goes on its own line below the line with the cursor (the selection stays as it is)
+  const rule = () => {
+    const v = text.value;
+    let e = v.indexOf('\n', text.selectionEnd);
+    if (e < 0) e = v.length;
+    const lineStart = v.lastIndexOf('\n', e - 1) + 1;
+    const s = (v.slice(lineStart, e).trim() ? '\n' : '') + '---' + (e === v.length ? '\n' : '');
+    put(e, e, s, s.length, s.length);
+  };
+  const btn = (label, title, fn, cls) => h('button', { type: 'button', class: 'md-btn ' + (cls || ''), title, 'aria-label': title,
+    onmousedown: e => e.preventDefault(), onclick: fn }, label);
+  const bar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': 'Formatting' },
+    btn('B', 'Bold  **text**  (Ctrl+B)', () => wrap('**', '**', 'bold'), 'b'),
+    btn('I', 'Italic  *text*  (Ctrl+I)', () => wrap('*', '*', 'italic'), 'i'),
+    btn('U', 'Underlined  __text__  (Ctrl+U)', () => wrap('__', '__', 'underlined'), 'u'),
+    btn('S', 'Struck  ~~text~~', () => wrap('~~', '~~', 'struck'), 's'),
+    btn('</>', 'Code  `text`', () => wrap('`', '`', 'code'), 'code'),
+    h('span', { class: 'md-sep' }),
+    btn('H1', 'Heading  # text', () => lines('# ')),
+    btn('H2', 'Smaller heading  ## text', () => lines('## ')),
+    btn('•', 'List  - text', () => lines('- ')),
+    btn('—', 'Line  ---', rule),
+    h('span', { class: 'md-sep' }),
+    ...MARKUP_COLORS.map(c => btn('', `${c[0].toUpperCase() + c.slice(1)}  [${c}]text[/${c}]`, () => wrap(`[${c}]`, `[/${c}]`, c), 'md-color mc-' + c)));
+  text.addEventListener('keydown', e => {
+    if (bar.classList.contains('off') || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'b') wrap('**', '**', 'bold'); else if (k === 'i') wrap('*', '*', 'italic'); else if (k === 'u') wrap('__', '__', 'underlined'); else return;
+    e.preventDefault();
+  });
+  bar.setEnabled = on => { bar.classList.toggle('off', !on); bar.querySelectorAll('button').forEach(x => { x.disabled = !on; }); };
+  return bar;
+}
+
 /** Avatar circle with the first letter of a UPN or account name. */
 const avatar = name => h('span', { class: 'avatar sm', 'aria-hidden': 'true' }, String(name || '?').split('\\').pop().slice(0, 1).toUpperCase());
 /**
@@ -860,7 +935,8 @@ pages.send = async () => {
   const timeout = h('input', { type: 'number', min: 0, max: 604800, value: 0, class: 'num' });
   const presets = segmented([['0', 'until confirmed'], ['30', '30 s'], ['60', '1 min'], ['300', '5 min']], '0', v => { timeout.value = v; });
   timeout.addEventListener('input', () => presets.set(timeout.value));
-  const format = segmented([['markup', 'Formatted'], ['plain', 'Plain text']], 'markup', () => preview());
+  const toolbar = markupToolbar(text);
+  const format = segmented([['markup', 'Formatted'], ['plain', 'Plain text']], 'markup', v => { toolbar.setEnabled(v === 'markup'); preview(); });
   const from = h('input', { type: 'text', maxlength: 100, placeholder: 'optional, e.g. IT department' });
   const result = h('div');
 
@@ -893,9 +969,11 @@ pages.send = async () => {
       h('section', { class: 'panel' },
         field('To', to, 'UPNs and @groups, separated by commas'),
         field('Title', title),
-        field('Text', text),
+        field('Text', h('div', { class: 'md-editor' }, toolbar, text)),
         h('details', { class: 'help' }, h('summary', {}, 'Formatting'),
-          h('div', { class: 'small muted' }, '**bold** *italic* __underlined__ ~~struck~~ `code` · # heading · - list · --- line · [red]…[/red] (red, green, blue, orange, gray, purple)'))),
+          h('div', { class: 'small muted' }, 'Select text and click a button, or click a button and type over the placeholder. Clicking again removes the formatting. ',
+            'Typed by hand: **bold** *italic* __underlined__ ~~struck~~ `code` · # heading · - list · --- line · [red]…[/red] (red, green, blue, orange, gray, purple). ',
+            'The buttons are off for "Plain text".'))),
       h('div', { class: 'send-side' },
         h('section', { class: 'panel' }, h('h2', {}, 'Options'),
           field('Severity', severity, 'CRITICAL plays the alarm sound until confirmed'),

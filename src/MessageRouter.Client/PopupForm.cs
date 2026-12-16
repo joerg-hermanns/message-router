@@ -37,6 +37,8 @@ internal sealed class PopupForm : Form
     private string? _reason;
     /// <summary>High and critical messages take the focus when shown.</summary>
     private readonly bool _activate;
+    /// <summary>True once the user moved or resized the popup; TrayApp then leaves it where it is when re-stacking.</summary>
+    public bool UserPlaced { get; private set; }
 
     /// <summary>Builds the popup for a message; the caller positions and shows it.</summary>
     /// <param name="e">The message.</param>
@@ -47,7 +49,9 @@ internal sealed class PopupForm : Form
         Entry = e;
         _activate = e.Severity >= Severity.High;
         Text = string.IsNullOrWhiteSpace(e.Title) ? $"Message from {e.From}" : e.Title;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        // resizable by the user, but no maximize: it stays a pop-up
+        FormBorderStyle = FormBorderStyle.Sizable;
+        SizeGripStyle = SizeGripStyle.Show;
         MaximizeBox = false;
         MinimizeBox = false;
         ControlBox = true;
@@ -59,7 +63,6 @@ internal sealed class PopupForm : Form
         BackColor = Color.White;
         // window/taskbar icon in the severity color, so several popups in the taskbar can be told apart
         using (var bmp = Art.SeverityIcon(e.Severity, 32)) Icon = Art.ToIcon(bmp);
-        int width = 460;
 
         // header: icon, sender, time, severity
         var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Art.TintOf(e.Severity), Padding = new Padding(12, 8, 12, 8) };
@@ -112,14 +115,12 @@ internal sealed class PopupForm : Form
         Controls.Add(footer);
         Controls.Add(header);
 
-        // height from the text: between 120 and 420 pixels of body
-        using (var g = CreateGraphics())
-        {
-            var plain = Markup.ToPlain(e.Text, e.Format);
-            var size = g.MeasureString(plain, new Font("Segoe UI", fontSize), width - 60);
-            int bodyH = Math.Clamp((int)size.Height + 40, 110, 420);
-            ClientSize = new Size(width, header.Height + footer.Height + bodyH);
-        }
+        // size from the text, within limits so it stays a pop-up (see FitToText); the user can resize it afterwards
+        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+        var (width, bodyH) = FitToText(e.Text, e.Format, fontSize, area, header.Height + footer.Height);
+        ClientSize = new Size(width, header.Height + footer.Height + bodyH);
+        MinimumSize = SizeFromClientSize(new Size(MinWidth, header.Height + footer.Height + MinBodyHeight));
+        ResizeEnd += (_, _) => UserPlaced = true;      // after the user moved or resized the window
 
         _remaining = e.TimeoutSeconds;
         UpdateCountdown();
@@ -130,6 +131,50 @@ internal sealed class PopupForm : Form
             if (_reason is null) { _reason = CloseReason.Confirmed; }
         };
         FormClosed += (_, _) => { _timer.Dispose(); ClosedWith?.Invoke(this, _reason ?? CloseReason.Confirmed); };
+    }
+
+    /// <summary>Narrowest pop-up and the width it starts with for short texts (pixels).</summary>
+    private const int MinWidth = 360, BaseWidth = 460;
+    /// <summary>Smallest and largest body height (pixels); above the largest the text scrolls.</summary>
+    private const int MinBodyHeight = 110, MaxBodyHeight = 640;
+    /// <summary>Space around the text in the body: padding left/right, scroll bar, a little slack.</summary>
+    private const int BodyExtraWidth = 16 + 12 + 22 + 10, BodyExtraHeight = 12 + 8 + 16;
+
+    /// <summary>
+    /// Pop-up size for a text: starts at 460 px wide; long lines make it wider, up to 45 % of the screen (at most
+    /// 760 px); the body grows with the text up to 60 % of the screen height (at most 640 px), then it scrolls. If the
+    /// text does not fit in that height and wraps, the full width is tried first.
+    /// </summary>
+    /// <returns>Client width and body height in pixels.</returns>
+    internal static (int Width, int BodyHeight) FitToText(string text, string format, float fontSize, Rectangle area, int chromeHeight)
+    {
+        int maxW = Math.Clamp(area.Width * 45 / 100, BaseWidth, 760);
+        int maxBodyH = Math.Clamp(area.Height * 60 / 100 - chromeHeight, MinBodyHeight, MaxBodyHeight);
+        using var normal = new Font("Segoe UI", fontSize);
+        using var h1 = new Font("Segoe UI", fontSize + 6, FontStyle.Bold);
+        using var h2 = new Font("Segoe UI", fontSize + 2, FontStyle.Bold);
+        // the lines with the font they are shown in (headings larger, bullets indented)
+        var lines = (format == "plain"
+                ? text.Replace("\r\n", "\n").Split('\n').Select(l => (Text: l, Font: normal, Indent: 0))
+                : Markup.Parse(text).Select(l => (
+                    Text: l.Kind == Markup.LineKind.Rule ? "_" : string.Concat(l.Runs.Select(r => r.Text)),
+                    Font: l.Kind == Markup.LineKind.Heading1 ? h1 : l.Kind == Markup.LineKind.Heading2 ? h2 : normal,
+                    Indent: l.Kind == Markup.LineKind.Bullet ? 24 : 0)))
+            .ToList();
+        const TextFormatFlags flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
+        int Height(int width) => lines.Sum(l => TextRenderer.MeasureText(l.Text.Length == 0 ? " " : l.Text, l.Font,
+            new Size(Math.Max(50, width - BodyExtraWidth - l.Indent), int.MaxValue), flags).Height + (l.Font == normal ? 0 : 6));
+        // wider for long lines (only as wide as the longest line needs)
+        int longest = lines.Count == 0 ? 0 : lines.Max(l => TextRenderer.MeasureText(l.Text, l.Font, Size.Empty, TextFormatFlags.NoPrefix).Width + l.Indent);
+        int width = Math.Clamp(longest + BodyExtraWidth, BaseWidth, maxW);
+        int h = Height(width) + BodyExtraHeight;
+        if (h > maxBodyH && width < maxW)
+        {
+            // wider only helps when lines wrap; short lines would just leave empty space
+            int hWide = Height(maxW) + BodyExtraHeight;
+            if (hWide < h) { width = maxW; h = hWide; }
+        }
+        return (width, Math.Clamp(h, MinBodyHeight, maxBodyH));
     }
 
     /// <summary>Low/medium popups must not steal the keyboard focus from the application the user is working in.</summary>

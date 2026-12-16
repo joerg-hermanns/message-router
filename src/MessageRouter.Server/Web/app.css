@@ -495,3 +495,20 @@ button.cfg-key:focus-visible { outline: 2px solid var(--primary); outline-offset
 .cfg-desc { font-size: 13px; margin-top: 3px; line-height: 1.45; }
 .cfg-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 4px; }
 .cfg-meta code { font-family: var(--mono); color: var(--text); }
+
+/* ---- formatting bar above the message text (markupToolbar() in app.js) ---- */
+.md-editor { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--card); }
+.md-editor:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+.md-editor textarea { border: 0; border-radius: 0; box-shadow: none !important; width: 100%; display: block; resize: vertical; }
+.md-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line); background: var(--soft); }
+.md-toolbar.off { opacity: .45; }
+button.md-btn { min-width: 30px; height: 28px; padding: 0 6px; border: 0; background: transparent; color: var(--text); border-radius: 6px; font-size: 13px; justify-content: center; box-shadow: none; }
+button.md-btn:hover:not(:disabled) { background: var(--line); }
+button.md-btn.b { font-weight: 800; } button.md-btn.i { font-style: italic; font-family: Georgia, serif; }
+button.md-btn.u { text-decoration: underline; } button.md-btn.s { text-decoration: line-through; }
+button.md-btn.code { font-family: var(--mono); font-size: 12px; }
+.md-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+button.md-btn.md-color { min-width: 22px; width: 22px; padding: 0; }
+button.md-btn.md-color::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: currentColor; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+.md-color.mc-red { color: #c00000; } .md-color.mc-green { color: #008000; } .md-color.mc-blue { color: #0050c8; }
+.md-color.mc-orange { color: #e07000; } .md-color.mc-gray { color: #707070; } .md-color.mc-purple { color: #800080; }
