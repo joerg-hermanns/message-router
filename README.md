@@ -180,20 +180,22 @@ The server has a web interface for everyday administration: **https://SERVER:478
 end of `install-server.ps1` and in `server.log`). The pages are grouped in a side menu (Messages, Clients,
 Administration); the top bar shows how many registrations wait for approval and switches the appearance between
 automatic (as Windows), light and dark. In narrow windows the menu opens with the ☰ button.
+Pages with changes that are saved together (groups, client sending, access list, admins) show a bar at the bottom
+with *Discard* and *Save changes* as soon as something changed.
 
 | Page | What you can do |
 |---|---|
 | Overview | a status band with what needs attention (approvals, old client versions, access list, messages not confirmed or not delivered); counters; messages per day by severity (7 to 90 days); delivery (share confirmed, median time to confirm); top senders, users who missed messages, client versions online; server key fingerprint, certificate |
 | Approvals | approve / reject / delete clients and senders (with key fingerprint, computer, Windows user, last address) – one by one or several ticked at once; *⋯ → Compare fingerprint* shows the key fingerprint large, to compare it with the client's About window |
-| Clients online | who is online on which computer since when, the address and port the client talks from (all addresses of the computer: hover over or click the (i)), version, last report; optionally refreshing every 5 s |
+| Clients online | who is online on which computer since when, the address and port the client talks from (all addresses of the computer: hover over or click the (i)), version (older versions marked yellow), last report; filter, show offline clients too, optionally refreshing every 5 s |
 | Messages | history in pages of 50 with search (title, text, recipients, sender) and filters for severity, state, sender and recipient; a click opens the text and the state of every recipient and client (received, confirmed, timeout) |
-| Send message | to UPNs and @groups, title, multi-line text, severity, display time – the sender appears as `web:DOMAIN\user` |
+| Send message | to UPNs and @groups, title, multi-line text, severity, display time – with a preview of the pop-up; the sender appears as `web:DOMAIN\user` |
 | Groups | create, rename and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
 | Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support); [daily report](#daily-report) |
-| Log | the end of `server.log`, optionally refreshing |
+| Log | the end of `server.log`, filtered by level (all, warnings and errors, errors) and search text, optionally refreshing |
 
 **Who may use it – three checks:**
 

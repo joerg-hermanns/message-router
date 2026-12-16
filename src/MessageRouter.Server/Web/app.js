@@ -178,6 +178,91 @@ document.addEventListener('click', e => {
 });
 // an open row menu closes when the page or the table scrolls (it would stay where it was placed)
 document.addEventListener('scroll', () => document.querySelectorAll('details.menu[open]').forEach(d => { d.open = false; }), true);
+
+// ------------------------------------------------------------------------------------------------ page building blocks
+/**
+ * Page title with an optional lead text below and the page's actions on the right.
+ * @param {string} title
+ * @param {string|Node|Array|null} lead explanation under the title
+ * @param {...Node} actions buttons / links on the right
+ */
+function pageHead(title, lead, ...actions) {
+  return h('div', { class: 'page-head' },
+    h('div', { class: 'ph-text' }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null),
+    actions.filter(Boolean).length ? h('div', { class: 'ph-actions' }, actions) : null);
+}
+/**
+ * Form field: label above, control, optional hint below.
+ * @param {string} label
+ * @param {Node} el input, select, textarea or a group of controls
+ * @param {string|Node} [hint]
+ * @param {string} [cls] extra class: 'span2' / 'span3' (width in a .form-grid), 'narrow'
+ */
+function field(label, el, hint, cls) {
+  return h('label', { class: 'field' + (cls ? ' ' + cls : '') }, h('span', { class: 'fl' }, label), el, hint ? h('div', { class: 'hint' }, hint) : null);
+}
+/**
+ * On/off switch (a styled checkbox).
+ * @param {boolean} checked
+ * @param {string|Node} label text right of the switch
+ * @param {Function} [onchange] receives the new state
+ * @returns {HTMLLabelElement} the switch; .input is the checkbox
+ */
+function toggle(checked, label, onchange) {
+  const input = h('input', { type: 'checkbox', role: 'switch', checked, onchange: e => onchange && onchange(e.target.checked) });
+  const el = h('label', { class: 'switch' }, input, h('span', { class: 'track' }), h('span', { class: 'sw-label' }, label));
+  el.input = input;
+  return el;
+}
+/**
+ * Segmented control (one of several buttons).
+ * @param {Array} options [value, label, cls]
+ * @param {string} value selected value
+ * @param {Function} onchange receives the new value
+ * @returns {HTMLElement} .value is the selected value
+ */
+function segmented(options, value, onchange) {
+  const el = h('div', { class: 'segmented', role: 'radiogroup' });
+  el.value = value;
+  const btns = options.map(([v, label, cls]) => h('button', { type: 'button', role: 'radio', class: cls || null, 'data-v': v,
+    onclick: () => { el.value = v; sync(); onchange && onchange(v); } }, label));
+  const sync = () => btns.forEach(b => { const on = b.dataset.v === String(el.value); b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+  el.set = v => { el.value = v; sync(); };
+  el.append(...btns);
+  sync();
+  return el;
+}
+/**
+ * Bar at the bottom of the window for pages with local edits: hidden until something changed, then shows
+ * "Unsaved changes" with Discard and Save. It also sets the page's leave guard.
+ * @param {Function} onSave async; saves and normally calls clean() and route()
+ * @param {string} [label] label of the save button
+ */
+function saveBar(onSave, label = 'Save changes') {
+  let dirty = false;
+  const btn = h('button', { class: 'primary', onclick: e => guarded(onSave, e.target) }, label);
+  const note = h('span', { class: 'sb-note' });
+  const bar = h('div', { class: 'save-bar', hidden: true, role: 'region', 'aria-label': 'Unsaved changes' },
+    h('span', { class: 'sb-dot' }), h('span', { class: 'sb-text' }, 'Unsaved changes'), note, h('span', { class: 'grow' }),
+    h('button', { onclick: async () => { if (await ask('Discard your changes on this page?', 'Discard', 'danger')) { dirty = false; route(); } } }, 'Discard'),
+    btn);
+  leaveGuard = () => dirty;
+  return {
+    bar, btn, note,
+    mark() { dirty = true; bar.hidden = false; },
+    clean() { dirty = false; bar.hidden = true; },
+    get dirty() { return dirty; },
+  };
+}
+/** Compares two version strings ("1.5.10" > "1.5.9"); "?" or empty counts as oldest. */
+function vcmp(a, b) {
+  const p = v => String(v || '').split('.').map(x => parseInt(x, 10) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
+}
+/** Avatar circle with the first letter of a UPN or account name. */
+const avatar = name => h('span', { class: 'avatar sm', 'aria-hidden': 'true' }, String(name || '?').split('\\').pop().slice(0, 1).toUpperCase());
 /**
  * Table in a horizontally scrolling wrapper.
  * @param {Array} heads column headings
@@ -367,7 +452,7 @@ pages.overview = async () => {
     : h('div', { class: 'empty' }, 'no client online');
 
   render(
-    h('h1', {}, 'Overview'),
+    pageHead('Overview', null),
     band,
     h('div', { class: 'cards' },
       card(o.pending, 'waiting for approval', '#registrations', o.pending > 0),
@@ -403,8 +488,8 @@ pages.overview = async () => {
  */
 pages.registrations = async () => {
   const status = sessionStorage.getItem('regFilter') || 'pending';
-  const filter = h('select', { 'aria-label': 'Status', onchange: e => { sessionStorage.setItem('regFilter', e.target.value); route(); } },
-    ['pending', 'approved', 'rejected', 'all'].map(x => h('option', { value: x, selected: x === status || null }, x)));
+  const filter = segmented([['pending', 'Waiting'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']], status,
+    v => { sessionStorage.setItem('regFilter', v); route(); });
   const search = h('input', { type: 'search', placeholder: 'Filter (name, computer, ID) …', value: sessionStorage.getItem('regSearch') || '' });
   const regs = await api('GET', '/registrations?status=' + status);
   const body = h('tbody');
@@ -491,10 +576,10 @@ pages.registrations = async () => {
   };
   search.addEventListener('input', fill);
   render(
-    h('h1', {}, 'Approvals'),
-    h('p', { class: 'muted' }, 'New clients and senders register with their own key and must be approved before they receive or send messages. ',
-      'If in doubt, compare the key fingerprint (⋯ → Compare fingerprint) with the one the client shows. Tick several rows to decide on them at once.'),
-    h('div', { class: 'toolbar' }, filter, search, h('span', { class: 'grow' }), h('button', { onclick: route }, 'Refresh')),
+    pageHead('Approvals', ['New clients and senders register with their own key and must be approved before they receive or send messages. ',
+      'If in doubt, compare the key fingerprint (⋯ → Compare fingerprint) with the one the client shows. Tick several rows to decide on them at once.'],
+      h('button', { onclick: route }, 'Refresh')),
+    h('div', { class: 'toolbar' }, filter, search),
     bulk,
     h('div', { class: 'scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', { class: 'chk' }, all), ['Status', 'Type', 'Identity', 'Computer / Windows user', 'ID / key', 'Registered', 'Last seen', ''].map(x => h('th', {}, x)))),
@@ -510,10 +595,15 @@ let onlineTimer;   // auto refresh interval of the online page (module level, so
  */
 pages.online = async () => {
   const all = sessionStorage.getItem('sesAll') === '1';
-  const auto = h('input', { type: 'checkbox', checked: sessionStorage.getItem('sesAuto') === '1',
-    onchange: e => sessionStorage.setItem('sesAuto', e.target.checked ? '1' : '') });
+  const auto = toggle(sessionStorage.getItem('sesAuto') === '1', 'refresh every 5 s', on => sessionStorage.setItem('sesAuto', on ? '1' : ''));
+  const show = segmented([['online', 'Online'], ['all', 'All clients']], all ? 'all' : 'online',
+    v => { sessionStorage.setItem('sesAll', v === 'all' ? '1' : ''); route(); });
+  const search = h('input', { type: 'search', placeholder: 'Filter (user, computer, address, version) …', value: sessionStorage.getItem('sesSearch') || '' });
   const count = h('span', { class: 'muted' });
   const body = h('tbody', {});
+  // newest version: the update on offer, or the server's own version - older clients get a yellow pill
+  let newest = me.server.version;
+  try { const u = await api('GET', '/update'); if (u.version && vcmp(u.version, newest) > 0) newest = u.version; } catch { /* only for the pills */ }
   // the address the client talks from (IP:port as the server sees it); the addresses the client reports
   // for itself only on hover over the (i), or with a click on it
   // an IPv6 address may break once, after the colon nearest its middle - only when the column is too narrow
@@ -536,33 +626,38 @@ pages.online = async () => {
       onclick: () => { list.hidden = !list.hidden; if (list.hidden) openAddr.delete(s.instanceId); else openAddr.add(s.instanceId); } }, 'i');
     return h('td', { class: 'mono small' }, h('span', { class: 'nowrap' }, shown, ' ', info), list);
   };
-  // reloads only the table body, so the toolbar (checkboxes) keeps its state during auto refresh
-  const load = async () => {
-    const list = await api('GET', '/sessions' + (all ? '?all=true' : ''));
-    count.textContent = `${list.length} client(s)`;
-    body.replaceChildren(...(list.length ? list.map(s => h('tr', {},
-      all ? h('td', {}, st(s.online ? 'online' : 'offline')) : null,
-      h('td', { class: 'nowrap' }, s.upn), h('td', { class: 'nowrap' }, s.machine),
+  const versionPill = v => !v ? st('offline', '?') : vcmp(v, newest) < 0 ? h('span', { class: 'st pending', title: `older than ${newest}` }, v) : h('span', { class: 'st approved' }, v);
+  let rows = [];
+  const fill = () => {
+    const q = search.value.trim().toLowerCase();
+    sessionStorage.setItem('sesSearch', search.value);
+    const shown = rows.filter(s => !q || [s.upn, s.machine, s.observed, (s.addresses || []).join(' '), s.version].join(' ').toLowerCase().includes(q));
+    count.textContent = q ? `${shown.length} of ${rows.length} client(s)` : `${rows.length} client(s)`;
+    body.replaceChildren(...(shown.length ? shown.map(s => h('tr', {},
+      h('td', { class: 'nowrap' }, h('span', { class: 'who' }, avatar(s.upn), h('span', {}, s.upn),
+        all ? h('span', { class: 'dot' + (s.online ? ' on' : ''), title: s.online ? 'online' : 'offline' }) : null)),
+      h('td', { class: 'nowrap' }, s.machine),
       addrCell(s),
-      h('td', { class: 'nowrap' }, s.version),
-      h('td', {}, h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(0, 10)), ' ', h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(11))),
+      h('td', { class: 'nowrap' }, versionPill(s.version)),
+      h('td', {}, h('span', { class: 'nowrap' }, fmt(s.startedAt).slice(0, 10)), ' ', h('span', { class: 'nowrap muted' }, fmt(s.startedAt).slice(11))),
       h('td', { class: 'nowrap' }, ago(s.lastSeen))))
-      : [h('tr', {}, h('td', { colspan: all ? 7 : 6, class: 'muted' }, all ? 'no clients' : 'no clients online'))]));
+      : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, q ? 'Nothing matches the filter.' : all ? 'No clients known yet.' : 'No client is online.'))]));
   };
+  // reloads only the table body, so the toolbar keeps its state during auto refresh
+  const load = async () => { rows = await api('GET', '/sessions' + (all ? '?all=true' : '')); fill(); };
+  search.addEventListener('input', fill);
   // auto refresh: one interval at a time (the old one is stopped on every visit). It stops itself once another
-  // page is shown, and skips ticks while the box is unchecked or the browser tab is hidden.
+  // page is shown, and skips ticks while the switch is off or the browser tab is hidden.
   clearInterval(onlineTimer);
   onlineTimer = setInterval(() => {
     if (location.hash !== '#online') clearInterval(onlineTimer);
-    else if (auto.checked && !document.hidden) guarded(load);
+    else if (auto.input.checked && !document.hidden) guarded(load);
   }, 5000);
   render(
-    h('h1', {}, 'Clients online'),
-    h('div', { class: 'toolbar' },
-      h('label', {}, h('input', { type: 'checkbox', checked: all, onchange: e => { sessionStorage.setItem('sesAll', e.target.checked ? '1' : ''); route(); } }), ' show offline clients too'),
-      h('label', {}, auto, ' refresh automatically (5 s)'),
-      h('span', { class: 'grow' }), count, h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
-    table([all ? '' : null, 'User (UPN)', 'Computer', 'Address', 'Version', 'Online since', 'Last report'].filter(x => x !== null), body));
+    pageHead('Clients online', 'Running clients with the address they talk from, their version and their last report. Versions older than ' + newest + ' are marked yellow.',
+      h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
+    h('div', { class: 'toolbar' }, show, search, auto, h('span', { class: 'grow' }), count),
+    table(['User (UPN)', 'Computer', 'Address', 'Version', 'Online since', 'Last report'], body));
   await load();
 };
 
@@ -627,7 +722,7 @@ pages.messages = async () => {
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(reload, 300); });
   user.addEventListener('change', reload);
   [severity, state, sender].forEach(x => x.addEventListener('change', reload));
-  render(h('div', { class: 'page-head' }, h('h1', {}, 'Messages'), h('a', { class: 'button primary', href: '#send' }, 'Send message')),
+  render(pageHead('Messages', null, h('a', { class: 'button primary', href: '#send' }, 'Send message')),
     h('div', { class: 'toolbar filters' }, q, severity, state, sender, user, reset, h('span', { class: 'grow' }), h('button', { onclick: () => guarded(load) }, 'Refresh')),
     table(['Sent', 'Severity', 'From', 'To', 'Title / text', 'Status'], body),
     h('div', { class: 'pager' }, info, h('span', { class: 'grow' }), prev, next));
@@ -673,31 +768,58 @@ pages.send = async () => {
   const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name })), g.known.map(u => h('option', { value: u })));
   const to = h('input', { type: 'text', list: 'targets', placeholder: 'user@domain, @group, …', autocomplete: 'off' });
   const title = h('input', { type: 'text', maxlength: 200, placeholder: 'shown in the title bar of the pop-up' });
-  const text = h('textarea', { rows: 9, placeholder: 'Text (several lines possible)' });
-  const severity = h('select', {}, ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(s => h('option', { value: s, selected: s === 'MEDIUM' || null }, s)));
-  const timeout = h('input', { type: 'number', min: 0, max: 604800, value: 0 });
-  const format = h('select', {}, h('option', { value: 'markup' }, 'formatted (markup)'), h('option', { value: 'plain' }, 'plain text'));
+  const text = h('textarea', { rows: 10, placeholder: 'Text (several lines possible)' });
+  const sevLabel = { LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High', CRITICAL: 'Critical' };
+  const severity = segmented(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(s => [s, sevLabel[s], 'sev-opt ' + s]), 'MEDIUM', () => preview());
+  const timeout = h('input', { type: 'number', min: 0, max: 604800, value: 0, class: 'num' });
+  const presets = segmented([['0', 'until confirmed'], ['30', '30 s'], ['60', '1 min'], ['300', '5 min']], '0', v => { timeout.value = v; });
+  timeout.addEventListener('input', () => presets.set(timeout.value));
+  const format = segmented([['markup', 'Formatted'], ['plain', 'Plain text']], 'markup');
   const from = h('input', { type: 'text', maxlength: 100, placeholder: 'optional, e.g. IT department' });
   const result = h('div');
-  const send = h('button', { class: 'primary', onclick: e => guarded(async () => {
-    if (severity.value === 'CRITICAL' && !confirm('Send as CRITICAL? The pop-up plays the alarm sound until confirmed.')) return;
+
+  // preview of the pop-up: title bar in the colour of the severity, sender label, the text without markup
+  const pvTitle = h('div', { class: 'pv-title' }), pvFrom = h('div', { class: 'pv-from' }), pvText = h('div', { class: 'pv-text' });
+  const pvHead = h('div', { class: 'pv-head' }, pvTitle, h('span', { class: 'pv-sev' }));
+  const pv = h('div', { class: 'popup-preview' }, pvHead, h('div', { class: 'pv-body' }, pvFrom, pvText), h('div', { class: 'pv-foot' }, h('span', { class: 'pv-btn' }, 'OK')));
+  function preview() {
+    pvHead.className = 'pv-head ' + severity.value;
+    pvHead.querySelector('.pv-sev').textContent = severity.value;
+    pvTitle.textContent = title.value || 'Message';
+    pvFrom.textContent = from.value ? 'From: ' + from.value : '';
+    const plain = text.value.replace(/\[\/?(red|green|blue|orange|gray|grey|purple)\]/gi, '').replace(/(\*\*|__|~~|`)/g, '');
+    pvText.textContent = plain || 'The text appears here.';
+    pvText.classList.toggle('muted', !plain);
+  }
+  [title, text, from].forEach(x => x.addEventListener('input', preview));
+  preview();
+
+  const send = h('button', { class: 'primary block', onclick: e => guarded(async () => {
+    if (!to.value.trim()) { toast('Enter at least one recipient', true); to.focus(); return; }
+    if (severity.value === 'CRITICAL' && !await ask('Send as CRITICAL? The pop-up plays the alarm sound until it is confirmed.', 'Send as CRITICAL', 'danger')) return;
     const r = await api('POST', '/send', { to: to.value, title: title.value, text: text.value, severity: severity.value,
       timeout: parseInt(timeout.value || '0', 10), format: format.value, from: from.value });
-    result.replaceChildren(h('div', { class: 'notice info' }, `Message ${r.id} sent to ${r.recipients.length} user(s), ${r.online} client(s) online.`,
-      r.unknown.length ? h('div', {}, 'Never seen (no approved client yet): ' + r.unknown.join(', ')) : null,
-      h('div', {}, h('a', { href: '#messages' }, 'Show in messages'))));
+    result.replaceChildren(h('div', { class: 'notice ok' }, h('b', {}, 'Sent. '), `Message ${r.id} to ${r.recipients.length} user(s), ${r.online} client(s) online. `,
+      h('a', { href: '#messages' }, 'Show in messages'),
+      r.unknown.length ? h('div', { class: 'small' }, 'Never seen (no approved client yet): ' + r.unknown.join(', ')) : null));
     toast('sent');
-  }, e.target) }, 'Send');
-  // form row: bold label, input, optional hint below
-  const field = (label, el, hint) => h('label', { class: 'field' }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
-  render(h('h1', {}, 'Send message'), options,
-    h('div', { class: 'panel' },
-      field('To', to, 'UPNs and @groups, separated by commas. Senders from the web admin appear as "web:' + me.user + '".'),
-      field('Title', title),
-      field('Text', text, 'Formatting: **bold** *italic* __underlined__ ~~struck~~ `code`, # heading, - list, --- line, [red]…[/red] (red, green, blue, orange, gray, purple)'),
-      h('div', { class: 'row' }, field('Severity', severity), field('Display time (seconds)', timeout, '0 = until the user confirms'), field('Format', format), field('From (label)', from)),
-      send),
-    result);
+  }, e.target) }, 'Send message');
+  render(pageHead('Send message', 'Senders from the web admin appear as "web:' + me.user + '".'), options,
+    h('div', { class: 'send-grid' },
+      h('section', { class: 'panel' },
+        field('To', to, 'UPNs and @groups, separated by commas'),
+        field('Title', title),
+        field('Text', text),
+        h('details', { class: 'help' }, h('summary', {}, 'Formatting'),
+          h('div', { class: 'small muted' }, '**bold** *italic* __underlined__ ~~struck~~ `code` · # heading · - list · --- line · [red]…[/red] (red, green, blue, orange, gray, purple)'))),
+      h('div', { class: 'send-side' },
+        h('section', { class: 'panel' }, h('h2', {}, 'Options'),
+          field('Severity', severity, 'CRITICAL plays the alarm sound until confirmed'),
+          field('Display time', h('div', { class: 'inline' }, presets, timeout, h('span', { class: 'muted' }, 's')), '0 = until the user confirms'),
+          field('Format', format),
+          field('From (label)', from)),
+        h('section', { class: 'panel' }, h('h2', {}, 'Preview'), pv),
+        send, result)));
 };
 
 // ------------------------------------------------------------------------------------------------ groups
@@ -709,11 +831,12 @@ pages.groups = async () => {
   const data = await api('GET', '/groups');
   // local working copy; orig = the saved name, so the server's "resolves to" is only shown for unrenamed groups
   let groups = data.groups.map(g => ({ name: g.name, members: [...g.members], resolved: g.resolved, orig: g.name }));
-  let dirty = false;
-  leaveGuard = () => dirty;
-  const state = h('span', { class: 'dirty' });
-  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
-  const list = h('div');
+  const sb = saveBar(async () => {
+    await api('PUT', '/groups', { groups: groups.map(g => ({ name: g.name, members: g.members })) });
+    sb.clean(); toast('Groups saved – they apply immediately'); route();
+  });
+  const setDirty = () => sb.mark();
+  const list = h('div', { class: 'card-grid' });
   const datalist = h('datalist', { id: 'members' });
 
   // suggestions for the add fields: the current (also unsaved) group names and all known UPNs
@@ -723,6 +846,10 @@ pages.groups = async () => {
   // rebuilds all cards from the working copy; called after every structural change
   const draw = () => {
     fillDatalist();
+    if (!groups.length) {
+      list.replaceChildren(h('div', { class: 'panel empty-card' }, h('div', {}, 'No groups yet.'), h('button', { class: 'primary', onclick: newGroup }, '+ New group')));
+      return;
+    }
     list.replaceChildren(...groups.map((g, i) => {
       const add = h('input', { type: 'text', list: 'members', placeholder: 'user@domain, *@domain or @group', autocomplete: 'off' });
       // several members at once: separated by comma, semicolon or white space; duplicates (any case) are skipped
@@ -733,38 +860,34 @@ pages.groups = async () => {
         setDirty(); draw();
       };
       add.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMember(); } });
-      return h('div', { class: 'group-card' },
-        h('div', { class: 'head' }, h('b', {}, '@'),
+      const resolved = g.resolved && g.orig === g.name ? g.resolved : null;
+      return h('section', { class: 'gcard' },
+        h('div', { class: 'gcard-head' },
+          h('span', { class: 'gat' }, '@'),
           // renaming does not redraw (the input would lose focus), it only refreshes the suggestions
-          h('input', { type: 'text', value: g.name, placeholder: 'group name', oninput: e => { g.name = e.target.value.trim(); setDirty(); fillDatalist(); } }),
-          h('span', { class: 'muted' }, `${g.members.length} member(s)`),
-          h('span', { class: 'grow', style: null }),
-          h('button', { class: 'mini danger', onclick: () => {
-            if (!confirm(`Delete group @${g.name || '(new)'}?`)) return;
+          h('input', { type: 'text', class: 'gname', value: g.name, placeholder: 'group name', 'aria-label': 'Group name',
+            oninput: e => { g.name = e.target.value.trim(); setDirty(); fillDatalist(); } }),
+          h('span', { class: 'count-pill' }, `${g.members.length} member${g.members.length === 1 ? '' : 's'}`),
+          rowMenu([['Delete group …', async () => {
+            if (!await ask(`Delete group @${g.name || '(new)'}? Saving removes it from groups.json.`, 'Delete', 'danger')) return;
             groups.splice(i, 1); setDirty(); draw();
-          } }, 'Delete group')),
-        h('div', { class: 'chips' }, g.members.length ? g.members.map((m, j) => h('span', { class: 'chip' + (m.startsWith('@') ? ' group' : '') }, m,
-          h('button', { title: 'remove', onclick: () => { g.members.splice(j, 1); setDirty(); draw(); } }, '×'))) : h('span', { class: 'muted' }, 'no members')),
-        h('div', { class: 'add' }, add, h('button', { onclick: addMember }, 'Add')),
-        g.resolved && g.orig === g.name
-          ? h('div', { class: 'resolved' }, `Resolves to ${g.resolved.length} user(s)` + (g.resolved.length ? ': ' + g.resolved.join(', ') : '') + (dirty ? ' (as saved)' : ''))
-          : null);
+          }, 'danger']])),
+        h('div', { class: 'chips' }, g.members.length ? g.members.map((m, j) => h('span', { class: 'chip' + (m.startsWith('@') ? ' group' : m.includes('*') ? ' pattern' : '') }, m,
+          h('button', { title: 'remove', 'aria-label': 'remove ' + m, onclick: () => { g.members.splice(j, 1); setDirty(); draw(); } }, '×'))) : h('span', { class: 'muted small' }, 'no members yet')),
+        h('div', { class: 'add-row' }, add, h('button', { onclick: addMember }, 'Add')),
+        resolved
+          ? h('details', { class: 'gfoot' }, h('summary', {}, `Resolves to ${resolved.length} user(s)` + (sb.dirty ? ' (as saved)' : '')),
+              h('div', { class: 'small muted' }, resolved.join(', ') || 'nobody'))
+          : h('div', { class: 'gfoot muted small' }, 'Resolved after saving'));
     }));
   };
+  function newGroup() { groups.push({ name: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); }
 
-  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
-    await api('PUT', '/groups', { groups: groups.map(g => ({ name: g.name, members: g.members })) });
-    dirty = false; toast('Groups saved – they apply immediately'); route();
-  }, e.target) }, 'Save');
-  render(h('h1', {}, 'Groups'),
+  render(pageHead('Groups', ['Senders address a group as @name. Members: UPNs (user@domain), patterns with * (match the UPNs of approved clients, e.g. *@hego.de) or other groups (@name). ',
+      'Saved to groups.json; changes apply immediately.'],
+      h('button', { class: 'primary', onclick: newGroup }, '+ New group')),
     data.error ? h('div', { class: 'notice bad' }, data.error) : null,
-    h('p', { class: 'muted' }, 'Senders address a group as @name. Members: UPNs (user@domain), patterns with * (match the UPNs of approved clients, e.g. *@hego.de) or other groups (@name). ',
-      'Saved to groups.json; changes apply immediately. Comments in groups.json are replaced by a standard header.'),
-    datalist,
-    h('div', { class: 'toolbar' },
-      h('button', { onclick: () => { groups.push({ name: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); } }, '+ New group'),
-      save, h('button', { onclick: () => { if (!dirty || confirm('Discard changes?')) { dirty = false; route(); } } }, 'Discard'), state),
-    list);
+    datalist, list, sb.bar);
   draw();
 };
 
@@ -777,18 +900,21 @@ pages.sendrights = async () => {
   const data = await api('GET', '/sendrights');
   // saved: false once a rule's "who" changed - its server-resolved sender list is then hidden as outdated
   let rules = data.rules.map(r => ({ who: [...r.who], groups: [...r.groups], senders: r.senders, saved: true }));
-  let dirty = false;
-  leaveGuard = () => dirty;
-  const state = h('span', { class: 'dirty' });
-  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const sb = saveBar(async () => {
+    await api('PUT', '/sendrights', { rules: rules.map(r => ({ who: r.who, groups: r.groups })) });
+    sb.clean(); toast('Saved – applies immediately; clients show the menu item within one heartbeat'); route();
+  });
+  const setDirty = () => sb.mark();
   const list = h('div');
   const whoList = h('datalist', { id: 'who' }, ...data.groups.map(g => h('option', { value: '@' + g })), ...data.known.map(u => h('option', { value: u })));
 
-  // removable chips for the values of arr; cls(v) true -> group colour; prefix is put before each value
-  const chips = (arr, cls, prefix) => h('div', { class: 'chips' }, arr.length
-    ? arr.map((v, j) => h('span', { class: 'chip' + (cls(v) ? ' group' : '') }, prefix + v,
-        h('button', { title: 'remove', onclick: () => { arr.splice(j, 1); setDirty(); draw(); } }, '×')))
-    : h('span', { class: 'muted' }, 'none'));
+  // removable chips for the values of arr; cls(v) -> extra class; prefix is put before each value
+  const chips = (arr, cls, prefix, onChange) => h('div', { class: 'chips' }, arr.length
+    ? arr.map((v, j) => h('span', { class: 'chip ' + cls(v) }, prefix + v,
+        h('button', { title: 'remove', 'aria-label': 'remove ' + v, onclick: () => { arr.splice(j, 1); onChange(); setDirty(); draw(); } }, '×')))
+    : h('span', { class: 'muted small' }, 'none yet'));
+  const kind = v => v.startsWith('@') ? 'group' : v.includes('*') ? 'pattern' : '';
+  function newRule() { rules.push({ who: [], groups: [], saved: false }); setDirty(); draw(); }
 
   const draw = () => list.replaceChildren(...(rules.length ? rules.map((r, i) => {
     const who = h('input', { type: 'text', list: 'who', placeholder: 'user@domain, *@domain or @group', autocomplete: 'off' });
@@ -800,49 +926,44 @@ pages.sendrights = async () => {
     who.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWho(); } });
     // the select offers only the groups not yet in this rule
     const free = data.groups.filter(g => !r.groups.some(x => x.toLowerCase() === g.toLowerCase()));
-    const grp = h('select', {}, h('option', { value: '' }, free.length ? 'add a group …' : 'all groups added'), ...free.map(g => h('option', { value: g }, '@' + g)));
+    const grp = h('select', { disabled: !free.length || null }, h('option', { value: '' }, free.length ? '+ add a group …' : 'all groups added'), ...free.map(g => h('option', { value: g }, '@' + g)));
     grp.addEventListener('change', () => { if (grp.value) { r.groups.push(grp.value); setDirty(); draw(); } });
-    return h('div', { class: 'group-card' },
-      h('div', { class: 'head' }, h('b', {}, `Rule ${i + 1}`), h('span', { class: 'grow', style: null }),
-        h('button', { class: 'mini danger', onclick: () => { rules.splice(i, 1); setDirty(); draw(); } }, 'Delete rule')),
-      h('div', { class: 'small muted' }, 'Who may send (logged-on users):'),
-      chips(r.who, v => v.startsWith('@'), ''),
-      h('div', { class: 'add' }, who, h('button', { onclick: addWho }, 'Add')),
-      h('div', { class: 'small muted', style: null }, 'May send to these groups – and to single members of them:'),
-      chips(r.groups, () => true, '@'),
-      h('div', { class: 'add' }, grp),
-      r.saved && r.senders ? h('div', { class: 'resolved' }, `Applies to ${r.senders.length} known user(s)` + (r.senders.length ? ': ' + r.senders.join(', ') : '')) : null);
-  }) : [h('p', { class: 'muted' }, 'No rules – nobody can send from the client.')]));
+    return h('section', { class: 'panel rule' },
+      h('div', { class: 'panel-head' }, h('h2', {}, `Rule ${i + 1}`),
+        r.saved && r.senders ? h('span', { class: 'count-pill', title: r.senders.join(', ') }, `applies to ${r.senders.length} known user(s)`) : null,
+        rowMenu([['Delete rule', async () => { rules.splice(i, 1); setDirty(); draw(); }, 'danger']])),
+      h('div', { class: 'rule-grid' },
+        h('div', {}, h('div', { class: 'col-title' }, 'Who may send'), h('div', { class: 'hint' }, 'logged-on users of the tray client'),
+          chips(r.who, kind, '', () => { r.saved = false; }), h('div', { class: 'add-row' }, who, h('button', { onclick: addWho }, 'Add'))),
+        h('div', { class: 'rule-arrow', 'aria-hidden': 'true' }, '→'),
+        h('div', {}, h('div', { class: 'col-title' }, 'May send to'), h('div', { class: 'hint' }, 'these groups – and single members of them'),
+          chips(r.groups, () => 'group', '@', () => {}), h('div', { class: 'add-row' }, grp))));
+  }) : [h('div', { class: 'panel empty-card' }, h('div', {}, 'No rules – nobody can send from the client.'), h('button', { class: 'primary', onclick: newRule }, '+ New rule'))]));
 
   // what may one user do?
-  const upn = h('input', { type: 'text', list: 'who', size: 32, placeholder: 'user@domain', autocomplete: 'off' });
-  const result = h('div', { class: 'small' });
+  const upn = h('input', { type: 'text', list: 'who', placeholder: 'user@domain', autocomplete: 'off' });
+  const result = h('div', { class: 'check-result' });
   const check = () => guarded(async () => {
+    if (!upn.value.trim()) return;
     const r = await api('GET', '/sendrights/check?upn=' + encodeURIComponent(upn.value.trim()));
     result.replaceChildren(r.canSend
-      ? h('span', {}, st('approved', 'may send'), ` to ${r.groups.map(g => '@' + g).join(', ')} and to ${r.users.length} single user(s): ${r.users.join(', ')}`)
+      ? h('div', {}, st('approved', 'may send'), h('div', { class: 'small' }, `to ${r.groups.map(g => '@' + g).join(', ')} and to ${r.users.length} single user(s)`),
+          h('div', { class: 'small muted' }, r.users.join(', ')))
       : st('off', 'may not send from the client'));
   });
   upn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
 
-  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
-    await api('PUT', '/sendrights', { rules: rules.map(r => ({ who: r.who, groups: r.groups })) });
-    dirty = false; toast('Saved – applies immediately; clients show the menu item within one heartbeat'); route();
-  }, e.target) }, 'Save');
-
-  render(h('h1', {}, 'Client sending'),
+  render(pageHead('Client sending', ['Users who match a rule get "Send message …" in the tray menu of their client. ',
+      'They can send to the groups of their rules, or to single users who are members of these groups – never to anybody else. Stored in client-send.json; applies immediately.'],
+      h('button', { class: 'primary', onclick: newRule }, '+ New rule')),
     data.error ? h('div', { class: 'notice bad' }, data.error) : null,
-    h('p', { class: 'muted' }, 'Users who match a rule get "Send message …" in the tray menu of their client. ',
-      'They can send to the groups of their rules, or to single users who are members of these groups – never to anybody else. ',
-      'Who: UPNs, patterns (*@domain) or @groups (see Groups). Stored in client-send.json; applies immediately.'),
     whoList,
-    h('div', { class: 'toolbar' },
-      h('button', { onclick: () => { rules.push({ who: [], groups: [], saved: false }); setDirty(); draw(); } }, '+ New rule'),
-      save, h('button', { onclick: () => { if (!dirty || confirm('Discard changes?')) { dirty = false; route(); } } }, 'Discard'), state),
-    list,
-    h('h2', {}, 'Check a user'),
-    h('div', { class: 'toolbar' }, upn, h('button', { onclick: check }, 'Check'), h('span', { class: 'small muted' }, '(as saved)')),
-    result);
+    h('div', { class: 'side-layout' },
+      list,
+      h('section', { class: 'panel check-panel' }, h('h2', {}, 'Check a user'),
+        h('div', { class: 'add-row' }, upn, h('button', { onclick: check }, 'Check')),
+        h('div', { class: 'hint' }, 'uses the saved rules'), result)),
+    sb.bar);
   draw();
 };
 
@@ -856,36 +977,33 @@ pages.access = async () => {
   const a = await api('GET', '/access');
   let entries = a.entries.map(e => ({ value: e.value, note: e.note, dns: e.dns, ips: e.ips, error: e.error }));
   let enabled = a.enabled;
-  let dirty = false;
-  leaveGuard = () => dirty;
-  const state = h('span', { class: 'dirty' });
-  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const sb = saveBar(async () => {
+    await api('PUT', '/access', { enabled, entries: entries.filter(x => x.value.trim()).map(x => ({ value: x.value.trim(), note: x.note })) });
+    sb.clean(); toast('Access list saved'); route();
+  });
+  const setDirty = () => sb.mark();
   const body = h('tbody');
   const draw = () => body.replaceChildren(...(entries.length ? entries.map((e, i) => h('tr', {},
-    h('td', {}, h('input', { type: 'text', value: e.value, size: 32, oninput: ev => { e.value = ev.target.value; e.ips = null; setDirty(); } })),
-    h('td', {}, h('input', { type: 'text', value: e.note, size: 32, oninput: ev => { e.note = ev.target.value; setDirty(); } })),
-    h('td', { class: 'small mono' }, e.dns ? (e.error ? h('span', { class: 'st off' }, e.error) : (e.ips || []).join(', ')) : ''),
-    h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
-    : [h('tr', {}, h('td', { colspan: 4, class: 'muted' }, 'no entries – no restriction'))]));
-  const add = (value, note) => { entries.push({ value, note: note || '', dns: false }); setDirty(); draw(); };
+    h('td', {}, h('input', { type: 'text', class: 'cell-input mono', value: e.value, placeholder: '10.0.0.0/24, pc.example.domain …', 'aria-label': 'Address',
+      oninput: ev => { e.value = ev.target.value; e.ips = null; setDirty(); } })),
+    h('td', {}, h('input', { type: 'text', class: 'cell-input', value: e.note, placeholder: 'note', 'aria-label': 'Note', oninput: ev => { e.note = ev.target.value; setDirty(); } })),
+    h('td', { class: 'small mono' }, e.dns ? (e.error ? h('span', { class: 'st off' }, e.error) : (e.ips || []).join(', ')) : h('span', { class: 'muted' }, '–')),
+    h('td', { class: 'actions' }, h('button', { class: 'icon-btn sm danger', title: 'Remove', 'aria-label': 'Remove', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, '✕'))))
+    : [h('tr', {}, h('td', { colspan: 4, class: 'empty' }, 'No entries – the web admin can be reached from every address.'))]));
+  const add = (value, note) => { entries.push({ value, note: note || '', dns: false }); setDirty(); draw(); body.lastChild?.querySelector('input')?.focus(); };
   // empty rows are dropped on save
-  render(h('h1', {}, 'Access list'),
-    h('p', { class: 'muted' }, 'The web admin may only be used from these computers: IP addresses, networks (CIDR, e.g. 192.168.10.0/24) or DNS names ',
-      '(resolved every minute, so dynamic addresses work). Everybody else gets "access denied" before logging on. ',
-      'Stored in ', h('span', { class: 'mono' }, a.file), ' – if you lock yourself out, edit that file on the server (changes apply within seconds).'),
-    a.problems.length ? h('div', { class: 'notice bad' }, 'Invalid lines in the file (ignored): ', a.problems.join('; ')) : null,
-    h('div', { class: 'toolbar' },
-      h('label', {}, h('input', { type: 'checkbox', checked: enabled, onchange: e => { enabled = e.target.checked; setDirty(); } }), ' access list enabled'),
-      h('span', { class: 'muted' }, 'Your address: ', h('span', { class: 'mono' }, a.myAddress || '?'))),
-    table(['IP address / network / DNS name', 'Note', 'Resolves to', ''], body),
-    h('div', { class: 'toolbar', style: null },
-      h('span', {}, ''),
-      h('button', { onclick: () => add('') }, '+ Entry'),
+  render(pageHead('Access list', ['The web admin may only be used from these computers: IP addresses, networks (CIDR, e.g. 192.168.10.0/24) or DNS names ',
+      '(resolved every minute, so dynamic addresses work). Everybody else gets "access denied" before logging on.'],
       h('button', { onclick: () => add(a.myAddress, 'added from the web admin') }, '+ My address'),
-      h('button', { class: 'primary', onclick: e => guarded(async () => {
-        await api('PUT', '/access', { enabled, entries: entries.filter(x => x.value.trim()).map(x => ({ value: x.value.trim(), note: x.note })) });
-        dirty = false; toast('Access list saved'); route();
-      }, e.target) }, 'Save'), state));
+      h('button', { class: 'primary', onclick: () => add('') }, '+ Entry')),
+    a.problems.length ? h('div', { class: 'notice bad' }, 'Invalid lines in the file (ignored): ', a.problems.join('; ')) : null,
+    h('section', { class: 'panel status-row' },
+      toggle(enabled, h('span', {}, h('b', {}, 'Access list enabled'), h('span', { class: 'muted' }, ' – off: every address may reach the logon')), on => { enabled = on; setDirty(); }),
+      h('span', { class: 'grow' }),
+      h('span', { class: 'muted small' }, 'Your address'), h('span', { class: 'chip plain mono' }, a.myAddress || '?')),
+    table(['IP address / network / DNS name', 'Note', 'Resolves to', ''], body),
+    h('p', { class: 'hint' }, 'Stored in ', h('span', { class: 'mono' }, a.file), ' – if you lock yourself out, edit that file on the server (changes apply within seconds).'),
+    sb.bar);
   draw();
 };
 
@@ -900,22 +1018,23 @@ const typeLabel = { user: 'user', group: 'group', computer: 'computer', other: '
 pages.admins = async () => {
   const data = await api('GET', '/admins');
   let entries = data.entries.slice();
-  let dirty = false;
-  leaveGuard = () => dirty;
-  const state = h('span', { class: 'dirty' });
-  const setDirty = () => { dirty = true; state.textContent = 'unsaved changes'; };
+  const sb = saveBar(async () => {
+    await api('PUT', '/admins', { entries: entries.map(x => x.value) });
+    sb.clean(); toast('Admins saved – they apply immediately'); route();
+  });
+  const setDirty = () => sb.mark();
   const body = h('tbody');
+  const lockHint = h('div', { class: 'notice warn' }, 'No entry includes your own account – saving would lock you out. Add your account or one of your groups.');
   const draw = () => {
     body.replaceChildren(...(entries.length ? entries.map((e, i) => h('tr', {},
-      h('td', {}, h('b', {}, e.value)),
-      h('td', {}, e.sid ? [st(e.type === 'unknown' ? 'off' : 'received', typeLabel[e.type] || e.type), ' ', e.account || ''] : st('off', 'not found')),
-      h('td', { class: 'mono small' }, e.sid || ''),
+      h('td', {}, h('span', { class: 'who' }, avatar(e.value), h('b', {}, e.value))),
+      h('td', {}, e.sid ? [h('span', { class: 'st received' }, typeLabel[e.type] || e.type), ' ', e.account || ''] : st('off', 'not found')),
+      h('td', { class: 'mono small muted nowrap' }, e.sid || ''),
       h('td', {}, e.you ? st('approved', 'includes you') : ''),
-      h('td', {}, h('button', { class: 'mini danger', onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, 'Remove'))))
-      : [h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'no entries'))]));
-    // self lock-out protection in the UI (the server checks the same again); save and lockHint are
-    // declared further down - fine, draw() first runs after they exist
-    save.disabled = !entries.some(e => e.you);
+      h('td', { class: 'actions' }, h('button', { class: 'icon-btn sm danger', title: 'Remove', 'aria-label': 'Remove ' + e.value, onclick: () => { entries.splice(i, 1); setDirty(); draw(); } }, '✕'))))
+      : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'No entries.'))]));
+    // self lock-out protection in the UI (the server checks the same again)
+    sb.btn.disabled = !entries.some(e => e.you);
     lockHint.hidden = entries.some(e => e.you);
   };
 
@@ -933,8 +1052,8 @@ pages.admins = async () => {
 
   // account search in Active Directory while typing
   const list = h('datalist', { id: 'ad-accounts' });
-  const input = h('input', { type: 'text', list: 'ad-accounts', size: 40, autocomplete: 'off', placeholder: 'DOMAIN\\group, DOMAIN\\user or SID – type to search AD' });
-  const result = h('div', { class: 'small muted' });
+  const input = h('input', { type: 'search', list: 'ad-accounts', autocomplete: 'off', placeholder: 'DOMAIN\\group, DOMAIN\\user or SID – type to search AD' });
+  const result = h('div', { class: 'hint' });
   // debounce: search 350 ms after the last keystroke, and not again for the same text
   let timer, lastQ = '';
   input.addEventListener('input', () => {
@@ -952,33 +1071,23 @@ pages.admins = async () => {
   });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); guarded(() => add(input.value)); } });
 
-  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
-    await api('PUT', '/admins', { entries: entries.map(x => x.value) });
-    dirty = false; toast('Admins saved – they apply immediately'); route();
-  }, e.target) }, 'Save');
-  const lockHint = h('div', { class: 'notice warn' }, 'No entry includes your own account – saving would lock you out. Add your account or one of your groups.');
-
-  render(h('h1', {}, 'Admins'),
-    h('p', { class: 'muted' }, 'Windows accounts and groups that may use the web admin (server.json → web.admins). ',
-      'A user may use it when the account itself or one of its groups (also nested) is in the list. ',
-      'Tip: one AD group (e.g. HEGO\\MessageRouter-Admins) here, and manage its members in Active Directory. ',
-      'Changes apply immediately; new group memberships count after the user logs on to Windows again.'),
+  render(pageHead('Admins', ['Windows accounts and groups that may use the web admin (server.json → web.admins). A user may use it when the account itself or one of its groups (also nested) is in the list. ',
+      'Tip: one AD group (e.g. HEGO\\MessageRouter-Admins) here, and manage its members in Active Directory. New group memberships count after the user logs on to Windows again.']),
     list,
     table(['Entry', 'Resolves to', 'SID', '', ''], body),
     lockHint,
-    h('div', { class: 'toolbar', style: null },
-      input,
-      h('button', { onclick: e => guarded(() => add(input.value), e.target) }, 'Add'),
-      h('button', { onclick: () => guarded(() => add('BUILTIN\\Administrators')) }, '+ local Administrators'),
-      save, state),
-    result,
-    h('h2', {}, 'Your account'),
-    h('div', { class: 'panel' },
-      h('div', {}, h('b', {}, data.me.user), ' ', h('span', { class: 'mono small muted' }, data.me.sid || ''),
-        ' ', h('button', { class: 'mini', onclick: () => guarded(() => add(data.me.user)) }, '+ add')),
-      h('div', { class: 'small muted', style: null }, 'Your groups – add one of them to allow everybody in it:'),
-      h('div', { class: 'chips' }, data.me.groups.map(g => h('span', { class: 'chip group' }, g.account || g.value,
-        h('button', { title: 'add to the admins', onclick: () => guarded(() => add(g.account || g.value)) }, '+'))))));
+    h('div', { class: 'two-col' },
+      h('section', { class: 'panel' }, h('h2', {}, 'Add an account or group'),
+        h('div', { class: 'add-row' }, input, h('button', { class: 'primary', onclick: e => guarded(() => add(input.value), e.target) }, 'Add')),
+        result,
+        h('button', { class: 'link-btn', onclick: () => guarded(() => add('BUILTIN\\Administrators')) }, '+ local Administrators (BUILTIN\\Administrators)')),
+      h('section', { class: 'panel' }, h('h2', {}, 'Your account'),
+        h('div', { class: 'who' }, avatar(data.me.user), h('div', {}, h('b', {}, data.me.user), h('div', { class: 'mono small muted' }, data.me.sid || '')),
+          h('span', { class: 'grow' }), h('button', { class: 'mini', onclick: () => guarded(() => add(data.me.user)) }, '+ add')),
+        h('div', { class: 'hint' }, 'Your groups – add one of them to allow everybody in it:'),
+        h('div', { class: 'chips' }, data.me.groups.map(g => h('span', { class: 'chip group' }, g.account || g.value,
+          h('button', { title: 'add to the admins', 'aria-label': 'add ' + (g.account || g.value), onclick: () => guarded(() => add(g.account || g.value)) }, '+')))))),
+    sb.bar);
   draw();
 };
 
@@ -998,7 +1107,7 @@ pages.settings = async () => {
   text.addEventListener('input', () => { dirty = true; });
   // saveCfg(apply) returns the click handler; apply = restart the server after saving
   const saveCfg = apply => async e => guarded(async () => {
-    if (apply && !confirm('Save and restart the server now? Clients reconnect by themselves within a few seconds.')) return;
+    if (apply && !await ask('Save and restart the server now? Clients reconnect by themselves within a few seconds.', 'Save and restart')) return;
     const r = await api('PUT', '/config', { text: text.value, apply });
     dirty = false;
     if (!r.restarting) { toast('Saved – applies at the next restart'); return; }
@@ -1014,7 +1123,7 @@ pages.settings = async () => {
   }, e.target);
 
   const file = h('input', { type: 'file', accept: '.wav,.mp3,audio/wav,audio/mpeg' });
-  const upload = h('button', { onclick: e => guarded(async () => {
+  const upload = h('button', { class: 'primary', onclick: e => guarded(async () => {
     const f = file.files[0];
     if (!f) { toast('Choose a .wav or .mp3 file first', true); return; }
     // raw file as body; the name travels URL-encoded in a header (header values must be ASCII)
@@ -1025,18 +1134,18 @@ pages.settings = async () => {
   // clients without contact for N days are deleted
   const ina = await api('GET', '/settings/inactive');
   const upd = await api('GET', '/update');
-  const days = h('input', { type: 'number', min: 0, max: 3650, value: ina.days, style: 'width:6em' });
-  const preview = h('div', { class: 'small' });
+  const days = h('input', { type: 'number', min: 0, max: 3650, value: ina.days, class: 'num' });
+  const preview = h('div', {});
   // lists the clients that saving would delete now; debounced 400 ms while typing the number of days
   const showPreview = async () => {
     const d = parseInt(days.value, 10);
-    if (!(d > 0)) { preview.replaceChildren(h('span', { class: 'muted' }, 'Clients are never deleted automatically.')); return; }
+    if (!(d > 0)) { preview.replaceChildren(h('div', { class: 'notice info' }, 'Clients are never deleted automatically.')); return; }
     const r = await api('GET', '/settings/inactive?days=' + d);
     preview.replaceChildren(r.candidates.length
-      ? h('div', {}, h('div', {}, `${r.candidates.length} client(s) without contact for more than ${d} days – deleted when you save:`),
+      ? h('div', {}, h('div', { class: 'notice warn' }, `${r.candidates.length} client(s) without contact for more than ${d} days – deleted when you save:`),
           table(['User', 'Computer', 'ID', 'Status', 'Last contact'], r.candidates.map(c => h('tr', {},
-            [c.identity, c.machine, h('span', { class: 'mono' }, c.shortId), c.status, fmt(c.lastSeen)].map(x => h('td', {}, x))))))
-      : h('span', { class: 'muted' }, `No client is without contact for more than ${d} days.`));
+            [c.identity, c.machine, h('span', { class: 'mono' }, c.shortId), st(c.status), fmt(c.lastSeen)].map(x => h('td', {}, x))))))
+      : h('div', { class: 'notice ok' }, `No client is without contact for more than ${d} days.`));
   };
   // first preview after render() has put the panel on the page (not awaited, so the page shows at once)
   setTimeout(() => guarded(showPreview), 0);
@@ -1054,8 +1163,8 @@ pages.settings = async () => {
   const sm = await api('GET', '/settings/supportmail');
   const rp = await api('GET', '/settings/report');
   const defPort = { starttls: 587, ssl: 465, none: 25 };
-  const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com', style: 'width:100%;box-sizing:border-box' });
-  const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port, style: 'width:100%;box-sizing:border-box' });
+  const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com' });
+  const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port });
   const mSec = h('select', {},
     h('option', { value: 'starttls' }, 'STARTTLS (usually port 587)'),
     h('option', { value: 'ssl' }, 'SSL/TLS from the start (usually port 465)'),
@@ -1063,15 +1172,14 @@ pages.settings = async () => {
   mSec.value = sm.security;
   // switching the security also switches the port - but only while the port is still one of the defaults
   mSec.addEventListener('change', () => { if (Object.values(defPort).includes(parseInt(mPort.value, 10))) mPort.value = defPort[mSec.value]; });
-  const mUser = h('input', { value: sm.user, autocomplete: 'off', placeholder: 'empty = no login', style: 'width:100%;box-sizing:border-box' });
-  const mPass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: sm.hasPassword ? 'saved – empty = keep it' : '', style: 'width:100%;box-sizing:border-box' });
-  const mFrom = h('input', { value: sm.from, placeholder: 'messagerouter@example.com', style: 'width:100%;box-sizing:border-box' });
-  const mTo = h('input', { value: sm.to, placeholder: 'support@example.com, second@example.com', style: 'width:100%;box-sizing:border-box' });
+  const mUser = h('input', { value: sm.user, autocomplete: 'off', placeholder: 'empty = no login' });
+  const mPass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: sm.hasPassword ? 'saved – empty = keep it' : '' });
+  const mFrom = h('input', { value: sm.from, placeholder: 'messagerouter@example.com' });
+  const mTo = h('input', { value: sm.to, placeholder: 'support@example.com, second@example.com' });
   const mResult = h('div', {});
   // body for save and test; an empty password field means "keep the saved password" on the server
   const mailBody = () => ({ host: mHost.value, port: parseInt(mPort.value, 10) || 0, security: mSec.value,
     user: mUser.value, password: mPass.value, from: mFrom.value, to: mTo.value });
-  const mField = (label, el, hint, wide) => h('label', { class: 'field', style: wide ? 'max-width:660px;flex:2' : null }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
   const mSave = h('button', { class: 'primary', onclick: e => guarded(async () => {
     await api('PUT', '/settings/supportmail', mailBody());
     toast('Saved – clients get the settings with their next report (within a minute)'); route();
@@ -1080,73 +1188,78 @@ pages.settings = async () => {
     mResult.replaceChildren(h('div', { class: 'notice info' }, 'Sending a test mail from the server …'));
     try {
       await api('POST', '/settings/supportmail/test', mailBody());
-      mResult.replaceChildren(h('div', { class: 'notice info' }, `Test mail sent to ${mTo.value} (with a small zip attached). Check that it arrived.`));
+      mResult.replaceChildren(h('div', { class: 'notice ok' }, `Test mail sent to ${mTo.value} (with a small zip attached). Check that it arrived.`));
     } catch (err) {
       mResult.replaceChildren(h('div', { class: 'notice bad' }, 'Test failed: ' + err.message));
     }
   }, e.target) }, 'Send test mail');
   const mRemove = sm.configured ? h('button', { class: 'danger', onclick: e => guarded(async () => {
-    if (!confirm('Remove the support mail settings? The clients remove their copy and hide "Send logfile to support".')) return;
+    if (!await ask('Remove the support mail settings? The clients remove their copy and hide "Send logfile to support".', 'Remove', 'danger')) return;
     await api('DELETE', '/settings/supportmail'); toast('removed'); route();
   }, e.target) }, 'Remove') : null;
+  const actions = (...b) => h('div', { class: 'form-actions' }, b);
+  const kv = rows => h('table', { class: 'kv' }, h('tbody', {}, rows.filter(Boolean).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v)))));
 
-  render(h('h1', {}, 'Settings'), sideTabs('setTab', [
+  render(pageHead('Settings', null), sideTabs('setTab', [
     ['clients', 'Inactive clients', [
-      h('div', { class: 'toolbar', style: null }, 'Delete clients that have not contacted the server for', days, 'days', saveDays),
-      h('div', { class: 'small muted' }, '0 = never. Checked every hour; a deleted client registers again as a new client and needs a new approval. ',
-        'Stored as inactiveClientDays in server.json; applies without a restart.'),
-      preview]],
+      h('p', { class: 'lead' }, 'Clients that have not contacted the server for some time are deleted; a deleted client registers again as a new client and needs a new approval. ',
+        'Checked every hour; stored as inactiveClientDays in server.json and applied without a restart.'),
+      field('Delete clients without contact for', h('div', { class: 'inline' }, days, h('span', {}, 'days')), '0 = never'),
+      preview,
+      actions(saveDays)]],
     ['supportmail', 'Send logfile to support', [
-      h('div', { class: 'small muted', style: 'margin-bottom:10px' },
-        sm.configured ? 'Set. ' : 'Not set – the clients show no "Send logfile to support" button. ',
-        'Clients send their client.log (zipped) with this mail account to the recipients – button in the About window. ',
-        'The settings, password included, are stored encrypted on the server and on the clients (DPAPI). ',
-        'Every approved client receives the password: use a mailbox that may only send.'),
-      h('div', { class: 'row' }, mField('SMTP server', mHost), mField('Port', mPort, null), mField('Security', mSec)),
-      h('div', { class: 'row' }, mField('User name', mUser), mField('Password', mPass, sm.hasPassword ? 'a password is saved' : null)),
-      h('div', { class: 'row' }, mField('Sender (From)', mFrom), mField('Recipient(s) of the support mail', mTo, 'several: separated by commas', true)),
-      h('div', { class: 'toolbar', style: 'margin-top:10px' }, mSave, mTest, mRemove),
-      h('div', { class: 'small muted' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
+      h('p', { class: 'lead' }, 'Clients send their client.log (zipped) with this mail account to the recipients – button in the About window. ',
+        'The settings, password included, are stored encrypted on the server and on the clients (DPAPI). Every approved client receives the password: use a mailbox that may only send.'),
+      sm.configured ? h('div', { class: 'notice ok' }, 'Set – the clients show "Send logfile to support".') : h('div', { class: 'notice warn' }, 'Not set – the clients show no "Send logfile to support" button.'),
+      h('div', { class: 'form-grid' },
+        field('SMTP server', mHost, null, 'span2'), field('Port', mPort),
+        field('Security', mSec, null, 'span2'), h('span'),
+        field('User name', mUser), field('Password', mPass, sm.hasPassword ? 'a password is saved' : null), h('span'),
+        field('Sender (From)', mFrom), field('Recipient(s) of the support mail', mTo, 'several: separated by commas', 'span2')),
+      actions(mSave, mTest, h('span', { class: 'grow' }), mRemove),
+      h('div', { class: 'hint' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
       mResult]],
     ['report', 'Daily report', reportPanel(rp)],
     ['update', 'Client update', [
       upd.version
-        ? h('div', {}, h('b', {}, 'Version ' + upd.version), ` offered · ${(upd.size / 1048576).toFixed(1)} MB · SHA-256 `, h('span', { class: 'mono small' }, upd.hash.slice(0, 16) + '…'),
-            ' · signed with release key ', h('span', { class: 'mono small' }, upd.keyId))
-        : h('div', { class: 'muted' }, 'No update offered.'),
+        ? kv([['Offered version', h('b', {}, upd.version)], ['Size', `${(upd.size / 1048576).toFixed(1)} MB`],
+             ['SHA-256', h('span', { class: 'mono small' }, upd.hash)], ['Signed with release key', h('span', { class: 'mono small' }, upd.keyId)],
+             ['Folder', h('span', { class: 'mono small' }, upd.folder)]])
+        : h('div', { class: 'notice info' }, 'No update offered. Folder: ', h('span', { class: 'mono' }, upd.folder)),
       upd.problem ? h('div', { class: 'notice bad' }, upd.problem) : null,
-      h('div', { class: 'small muted' }, 'Put the new MessageRouter.exe and its signature MessageRouter.exe.sig into ', h('span', { class: 'mono' }, upd.folder),
-        ' (install-server.ps1 does that). Clients only install an update signed with the release key built into them. Clients with an older version download it within ', String(upd.spreadMinutes),
-        ' minutes, replace themselves and restart – as soon as no message is open on their screen. ',
-        'Clients started from a network folder, or with "autoUpdate": false, are not updated.'),
-      upd.versions.length ? table(['Clients online', 'Version', ''], upd.versions.map(v => h('tr', {},
-        h('td', {}, String(v.count)), h('td', { class: 'mono' }, v.version),
+      h('p', { class: 'hint' }, 'Put the new MessageRouter.exe and its signature MessageRouter.exe.sig into the folder (install-server.ps1 does that). ',
+        'Clients only install an update signed with the release key built into them. Clients with an older version download it within ', String(upd.spreadMinutes),
+        ' minutes, replace themselves and restart – as soon as no message is open on their screen. Clients started from a network folder, or with "autoUpdate": false, are not updated.'),
+      upd.versions.length ? h('h3', {}, 'Clients online by version') : null,
+      upd.versions.length ? table(['Version', 'Clients online', ''], upd.versions.map(v => h('tr', {},
+        h('td', { class: 'mono' }, v.version), h('td', {}, String(v.count)),
         h('td', {}, !v.older && v.version !== '?' ? st('approved', 'current')
           : v.selfUpdate ? st('pending', 'will update')
           : st('rejected', 'update manually (no self update before 1.3)'))))) : null]],
     ['sound', 'Alarm sound', [
+      h('p', { class: 'lead' }, 'Played by the clients for CRITICAL messages until they are confirmed. .wav or .mp3, at most 5 MB; clients download it when it changed (at start).'),
       snd.hash
-        ? h('div', {}, `${snd.ext.toUpperCase()}, ${Math.round(snd.size / 1024)} KB · SHA-256 `, h('span', { class: 'mono small' }, snd.hash),
-          h('div', {}, h('audio', { controls: true, src: '/api/sound/file?h=' + snd.hash, preload: 'none' })))
-        : h('div', { class: 'muted' }, 'none – clients use their built-in alarm sound'),
-      h('div', { class: 'toolbar', style: null }, file, upload,
+        ? h('div', { class: 'sound-card' }, h('div', {}, h('b', {}, `${snd.ext.toUpperCase()} · ${Math.round(snd.size / 1024)} KB`), h('div', { class: 'mono small muted' }, 'SHA-256 ' + snd.hash)),
+            h('audio', { controls: true, src: '/api/sound/file?h=' + snd.hash, preload: 'none' }))
+        : h('div', { class: 'notice info' }, 'No alarm sound set – clients use their built-in alarm sound.'),
+      field(snd.hash ? 'Replace with' : 'Upload', file),
+      actions(upload, h('span', { class: 'grow' }),
         snd.hash ? h('button', { class: 'danger', onclick: e => guarded(async () => {
-          if (!confirm('Remove the alarm sound? Clients fall back to their built-in sound.')) return;
+          if (!await ask('Remove the alarm sound? Clients fall back to their built-in sound.', 'Remove', 'danger')) return;
           await api('DELETE', '/sound'); toast('removed'); route();
-        }, e.target) }, 'Remove') : null),
-      h('div', { class: 'small muted' }, '.wav or .mp3, at most 5 MB. Clients download it when it changed (at start).')]],
+        }, e.target) }, 'Remove') : null)]],
     ['config', 'server.json', [
-    h('p', { class: 'muted' }, 'JSON with comments. Most settings need a restart of the server; "Save and restart" does that in a few seconds without stopping the service. ',
-      'Groups and the access list apply immediately and are edited on their own pages. A copy of the previous file is kept as server.json.bak.'),
-    text,
-    h('div', { class: 'toolbar', style: null },
-      h('button', { onclick: saveCfg(false) }, 'Save'),
-      h('button', { class: 'primary', onclick: saveCfg(true) }, 'Save and restart'),
-      h('span', { class: 'grow' }),
-      h('button', { onclick: e => guarded(async () => {
-        if (!confirm('Restart the server now?')) return;
-        await api('POST', '/restart'); toast('restarting …'); setTimeout(route, 4000);
-      }, e.target) }, 'Restart server'))]],
+      h('p', { class: 'lead' }, 'JSON with comments. Most settings need a restart of the server; "Save and restart" does that in a few seconds without stopping the service. ',
+        'Groups and the access list apply immediately and are edited on their own pages. A copy of the previous file is kept as server.json.bak.'),
+      text,
+      actions(
+        h('button', { onclick: saveCfg(false) }, 'Save'),
+        h('button', { class: 'primary', onclick: saveCfg(true) }, 'Save and restart'),
+        h('span', { class: 'grow' }),
+        h('button', { onclick: e => guarded(async () => {
+          if (!await ask('Restart the server now? Clients reconnect by themselves within a few seconds.', 'Restart')) return;
+          await api('POST', '/restart'); toast('restarting …'); setTimeout(route, 4000);
+        }, e.target) }, 'Restart server'))]],
   ]));
 };
 
@@ -1156,42 +1269,38 @@ pages.settings = async () => {
  * @returns {HTMLElement} the panel for the Settings page
  */
 function reportPanel(rp) {
-  const enabled = h('input', { type: 'checkbox', checked: rp.enabled });
-  const time = h('input', { type: 'time', value: rp.time, style: 'width:8em' });
-  const to = h('input', { value: rp.to, placeholder: rp.defaultTo ? 'empty = ' + rp.defaultTo : 'recipient@example.com', style: 'width:100%;box-sizing:border-box' });
-  const hours = h('select', {}, [[24, 'last 24 hours'], [72, 'last 3 days'], [168, 'last 7 days']].map(([v, l]) => h('option', { value: v }, l)));
+  const enabled = toggle(rp.enabled, 'send every day');
+  const time = h('input', { type: 'time', value: rp.time });
+  const to = h('input', { value: rp.to, placeholder: rp.defaultTo ? 'empty = ' + rp.defaultTo : 'recipient@example.com' });
+  const hours = h('select', { 'aria-label': 'Period' }, [[24, 'last 24 hours'], [72, 'last 3 days'], [168, 'last 7 days']].map(([v, l]) => h('option', { value: v }, l)));
   const out = h('div', {});
-  const field = (label, el, hint, wide) => h('label', { class: 'field', style: wide ? 'max-width:660px;flex:2' : null }, h('span', {}, label), el, hint ? h('div', { class: 'small muted' }, hint) : null);
   const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
-    await api('PUT', '/settings/report', { enabled: enabled.checked, time: time.value, to: to.value });
+    await api('PUT', '/settings/report', { enabled: enabled.input.checked, time: time.value, to: to.value });
     toast('Saved'); route();
   }, e.target) }, 'Save');
   const preview = h('button', { onclick: e => guarded(async () => {
     const r = await api('GET', '/report/preview?hours=' + hours.value);
-    out.replaceChildren(h('div', { class: 'small muted', style: 'margin:10px 0 4px' }, 'Subject: ' + r.subject), h('pre', { class: 'text' }, r.text));
+    out.replaceChildren(h('div', { class: 'report-preview' }, h('div', { class: 'small muted' }, 'Subject: ', h('b', {}, r.subject)), h('pre', { class: 'text' }, r.text)));
   }, e.target) }, 'Preview');
   const send = h('button', { disabled: !rp.mailConfigured, onclick: e => guarded(async () => {
     out.replaceChildren(h('div', { class: 'notice info' }, 'Sending the report …'));
     try {
       const r = await api('POST', '/report/send', { hours: parseInt(hours.value, 10), to: to.value });
-      out.replaceChildren(h('div', { class: 'notice info' }, `Sent: ${r.subject}`));
+      out.replaceChildren(h('div', { class: 'notice ok' }, `Sent: ${r.subject}`));
     } catch (err) { out.replaceChildren(h('div', { class: 'notice bad' }, 'Not sent: ' + err.message)); }
   }, e.target) }, 'Send report now');
   // lastSent / lastAttempt come as ISO strings (server local time, DateTime without offset), hence Date.parse
   const state = rp.lastError
-    ? h('div', { class: 'notice bad', style: 'margin-top:10px' }, `Last attempt ${fmt(Date.parse(rp.lastAttempt))} failed: ${rp.lastError} – tried again every 30 minutes.`)
-    : rp.lastSent ? h('div', { class: 'small muted', style: 'margin-top:6px' }, `Last report sent for the period up to ${fmt(Date.parse(rp.lastSent))}.`) : null;
+    ? h('div', { class: 'notice bad' }, `Last attempt ${fmt(Date.parse(rp.lastAttempt))} failed: ${rp.lastError} – tried again every 30 minutes.`)
+    : rp.lastSent ? h('div', { class: 'hint' }, `Last report sent for the period up to ${fmt(Date.parse(rp.lastSent))}.`) : null;
   return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:10px' },
-      'Once a day the server mails a summary of the period since the last report: messages and delivery, clients and versions, ',
-      'registrations waiting, warnings and errors from server.log (grouped), and the changes made in the web admin. ',
-      'It uses the mail account of "Send logfile to support".'),
+    h('p', { class: 'lead' }, 'Once a day the server mails a summary of the period since the last report: messages and delivery, clients and versions, ',
+      'registrations waiting, warnings and errors from server.log (grouped), and the changes made in the web admin. It uses the mail account of "Send logfile to support".'),
     rp.mailConfigured ? null : h('div', { class: 'notice warn' }, 'Set the mail account under "Send logfile to support" first.'),
-    h('div', { class: 'row' },
-      h('label', { class: 'field' }, h('span', {}, 'Daily report'), h('label', {}, enabled, ' send every day')),
-      field('At (server time)', time),
-      field('Recipient(s)', to, 'several: separated by commas; empty = the support mail recipients', true)),
-    h('div', { class: 'toolbar', style: 'margin-top:4px' }, save, h('span', { class: 'muted' }, '·'), hours, preview, send),
+    h('div', { class: 'form-grid' },
+      field('Daily report', enabled), field('At (server time)', time), h('span'),
+      field('Recipient(s)', to, 'several: separated by commas; empty = the support mail recipients', 'span2')),
+    h('div', { class: 'form-actions' }, save, h('span', { class: 'grow' }), hours, preview, send),
     state, out);
 }
 
@@ -1199,26 +1308,39 @@ function reportPanel(rp) {
 let logTimer;   // auto refresh interval of the log page (see the online page for the pattern)
 /** Log: the tail of server.log, coloured by level, with optional auto refresh every 3 seconds. */
 pages.log = async () => {
-  const lines = h('select', {}, [200, 500, 1000, 3000].map(n => h('option', { value: n }, `${n} lines`)));
-  const auto = h('input', { type: 'checkbox' });
+  const lines = h('select', { 'aria-label': 'Lines' }, [200, 500, 1000, 3000].map(n => h('option', { value: n }, `last ${n} lines`)));
+  const auto = toggle(false, 'refresh every 3 s');
+  const level = segmented([['', 'All'], ['WARN', 'Warnings + errors'], ['ERROR', 'Errors']], sessionStorage.getItem('logLevel') || '',
+    v => { sessionStorage.setItem('logLevel', v); fill(); });
+  const search = h('input', { type: 'search', placeholder: 'Search in the log …' });
+  const count = h('span', { class: 'muted small' });
   const pre = h('pre', { class: 'log' });
+  let all = [];
+  // shows the loaded lines with the level and text filters; marks the search text
+  function fill() {
+    const q = search.value.trim().toLowerCase();
+    const minWarn = level.value === 'WARN', onlyErr = level.value === 'ERROR';
+    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    const shown = all.filter(x => (!minWarn || x.lvl === 'WARN' || x.lvl === 'ERROR') && (!onlyErr || x.lvl === 'ERROR') && (!q || x.text.toLowerCase().includes(q)));
+    pre.replaceChildren(...(shown.length ? shown.map(x => h('div', { class: x.lvl }, x.text)) : [h('div', { class: 'DEBUG' }, all.length ? 'No line matches the filter.' : 'The log is empty.')]));
+    count.textContent = shown.length === all.length ? `${all.length} lines` : `${shown.length} of ${all.length} lines`;
+    // follow the end only when the user was already at the end (do not jump while reading older lines)
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  }
   const load = async () => {
     const r = await api('GET', '/log?lines=' + lines.value);
-    // follow the end only when the user was already at the end (do not jump while reading older lines)
-    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    pre.replaceChildren(...r.lines.map(l => {
-      // third word of "date time LEVEL text" = CSS class (pre.log .ERROR / .WARN / .DEBUG in app.css)
-      const lvl = (l.match(/^\S+ \S+ (\w+)/) || [])[1] || '';
-      return h('div', { class: lvl === 'WARNING' ? 'WARN' : lvl }, l);
-    }));
-    if (atEnd) pre.scrollTop = pre.scrollHeight;
+    // third word of "date time LEVEL text" = CSS class (pre.log .ERROR / .WARN / .DEBUG in app.css)
+    all = r.lines.map(l => { const lvl = (l.match(/^\S+ \S+ (\w+)/) || [])[1] || ''; return { lvl: lvl === 'WARNING' ? 'WARN' : lvl, text: l }; });
+    fill();
   };
+  let timer;
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(fill, 200); });
   // stops itself once another page is shown
   clearInterval(logTimer);
-  logTimer = setInterval(() => { if (location.hash !== '#log') clearInterval(logTimer); else if (auto.checked) guarded(load); }, 3000);
+  logTimer = setInterval(() => { if (location.hash !== '#log') clearInterval(logTimer); else if (auto.input.checked && !document.hidden) guarded(load); }, 3000);
   lines.addEventListener('change', () => guarded(load));
-  render(h('h1', {}, 'Log'),
-    h('div', { class: 'toolbar' }, lines, h('label', {}, auto, ' refresh automatically'), h('button', { onclick: () => guarded(load) }, 'Refresh')),
+  render(pageHead('Log', 'The end of server.log. Warnings are yellow, errors red.', h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
+    h('div', { class: 'toolbar' }, level, search, lines, auto, h('span', { class: 'grow' }), count),
     pre);
   await load();
   pre.scrollTop = pre.scrollHeight;
