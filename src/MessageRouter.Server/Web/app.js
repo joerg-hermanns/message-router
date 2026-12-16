@@ -104,6 +104,26 @@ const sev = s => h('span', { class: 'sev ' + s }, s);
  */
 const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), rows instanceof Node && rows.tagName === 'TBODY' ? rows : h('tbody', {}, rows)));
 const main = () => document.getElementById('main');
+/**
+ * Sections as a menu on the left (narrow windows: tabs on top), one section shown at a time - the settings layout
+ * of MailRouter. The chosen section is kept in sessionStorage, so it survives a reload after saving.
+ * All sections stay in the DOM: values typed into a hidden section are kept.
+ * @param {string} key sessionStorage key for the chosen section
+ * @param {Array} sections [id, title, content] - content: node(s) shown in a card under the title
+ */
+function sideTabs(key, sections) {
+  let cur = sessionStorage.getItem(key);
+  if (!sections.some(x => x[0] === cur)) cur = sections[0][0];
+  const links = sections.map(([id, title]) => h('a', { href: '#', 'data-tab': id, onclick: e => { e.preventDefault(); show(id); } }, title));
+  const panels = sections.map(([id, title, content]) => h('section', { class: 'panel', 'data-tab': id }, h('h2', {}, title), content));
+  function show(id) {
+    sessionStorage.setItem(key, id);
+    links.forEach(a => a.classList.toggle('current', a.dataset.tab === id));
+    panels.forEach(p => { p.hidden = p.dataset.tab !== id; });
+  }
+  show(cur);
+  return h('div', { class: 'side-tabs' }, h('nav', { class: 'tabs', 'aria-label': 'Sections' }, links), h('div', { class: 'tab-panels' }, panels));
+}
 /** Replaces the page content (main) with the given nodes; null / undefined / false entries are skipped. */
 function render(...nodes) { main().replaceChildren(...nodes.flat(Infinity).filter(n => n !== null && n !== undefined && n !== false)); }
 /**
@@ -130,6 +150,10 @@ async function route() {
   const page = (location.hash || '#overview').slice(1).split('/')[0];
   const fn = pages[page] || pages.overview;
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  // top bar: name of the page (as in the menu); the menu of narrow windows closes
+  const link = document.querySelector(`#nav a[data-page="${pages[page] ? page : 'overview'}"] .nav-text`);
+  document.getElementById('topbar-title').textContent = link ? link.textContent : '';
+  setNav(false);
   // the new page sets its own guard if it has editable state
   leaveGuard = null;
   try { await fn(); } catch (e) { render(h('div', { class: 'notice bad' }, e.message)); }
@@ -146,15 +170,47 @@ document.addEventListener('click', e => {
   if (a && leaveGuard && leaveGuard() && !confirm('Discard unsaved changes?')) e.preventDefault();
 });
 
-/** Updates the red counter of waiting registrations next to "Approvals" in the navigation (after every page change). */
+/**
+ * Updates the counter of waiting registrations next to "Approvals" and the status pill in the top bar
+ * (after every page change).
+ */
 async function refreshBadge() {
   try {
     const regs = await api('GET', '/registrations?status=pending');
     const b = document.getElementById('badge-pending');
     b.textContent = regs.length;
     b.hidden = regs.length === 0;
+    const pill = document.getElementById('status-pill');
+    pill.className = 'svc-pill ' + (regs.length ? 'warn' : 'ok');
+    pill.title = regs.length ? 'Open the approvals' : 'Server running, nothing waiting for approval';
+    document.getElementById('status-text').textContent = regs.length ? `${regs.length} waiting for approval` : 'Running';
+    pill.hidden = false;
   } catch { /* ignore */ }
 }
+
+// ------------------------------------------------------------------------------------------------ appearance, menu
+// Appearance: automatic (follows Windows), light or dark - kept in localStorage, applied as <html data-theme>.
+const THEMES = { auto: 'automatic', light: 'light', dark: 'dark' };
+/** Applies the stored appearance and updates the button tooltip. */
+function applyTheme() {
+  const t = localStorage.getItem('mrTheme') || 'auto';
+  document.documentElement.dataset.theme = t;
+  const b = document.getElementById('theme-btn');
+  if (b) b.title = `Appearance: ${THEMES[t]} – click to switch (automatic → light → dark)`;
+}
+applyTheme();
+document.getElementById('theme-btn').addEventListener('click', () => {
+  const next = { auto: 'light', light: 'dark', dark: 'auto' }[localStorage.getItem('mrTheme') || 'auto'];
+  localStorage.setItem('mrTheme', next);
+  applyTheme();
+});
+// Narrow windows: the side menu slides in with the menu button and closes on a click outside or on a link.
+function setNav(open) {
+  document.body.classList.toggle('nav-open', open);
+  document.getElementById('nav-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+document.getElementById('nav-toggle').addEventListener('click', () => setNav(!document.body.classList.contains('nav-open')));
+document.getElementById('sidebar-backdrop').addEventListener('click', () => setNav(false));
 
 // ------------------------------------------------------------------------------------------------ overview
 /** Overview: counter cards (each links to its page), warnings (groups.json error, access list off) and server facts. */
@@ -162,7 +218,7 @@ pages.overview = async () => {
   const o = await api('GET', '/overview');
   const s = me.server;
   // card(value, label, link, highlight)
-  const card = (v, l, href, alert) => h('a', { class: 'card' + (alert ? ' alert' : ''), href: href || null }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l));
+  const card = (v, l, href, alert) => h('a', { class: 'card' + (alert ? ' alert' : ''), href: href || null }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v));
   render(
     h('h1', {}, 'Overview'),
     o.groupsError ? h('div', { class: 'notice bad' }, 'groups.json: ', o.groupsError) : null,
@@ -789,15 +845,13 @@ pages.settings = async () => {
     await api('DELETE', '/settings/supportmail'); toast('removed'); route();
   }, e.target) }, 'Remove') : null;
 
-  render(h('h1', {}, 'Settings'),
-    h('h2', {}, 'Inactive clients'),
-    h('div', { class: 'panel' },
+  render(h('h1', {}, 'Settings'), sideTabs('setTab', [
+    ['clients', 'Inactive clients', [
       h('div', { class: 'toolbar', style: null }, 'Delete clients that have not contacted the server for', days, 'days', saveDays),
       h('div', { class: 'small muted' }, '0 = never. Checked every hour; a deleted client registers again as a new client and needs a new approval. ',
         'Stored as inactiveClientDays in server.json; applies without a restart.'),
-      preview),
-    h('h2', {}, 'Send logfile to support'),
-    h('div', { class: 'panel' },
+      preview]],
+    ['supportmail', 'Send logfile to support', [
       h('div', { class: 'small muted', style: 'margin-bottom:10px' },
         sm.configured ? 'Set. ' : 'Not set – the clients show no "Send logfile to support" button. ',
         'Clients send their client.log (zipped) with this mail account to the recipients – button in the About window. ',
@@ -808,10 +862,9 @@ pages.settings = async () => {
       h('div', { class: 'row' }, mField('Sender (From)', mFrom), mField('Recipient(s) of the support mail', mTo, 'several: separated by commas', true)),
       h('div', { class: 'toolbar', style: 'margin-top:10px' }, mSave, mTest, mRemove),
       h('div', { class: 'small muted' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
-      mResult),
-    h('h2', {}, 'Daily report'), reportPanel(rp),
-    h('h2', {}, 'Client update'),
-    h('div', { class: 'panel' },
+      mResult]],
+    ['report', 'Daily report', reportPanel(rp)],
+    ['update', 'Client update', [
       upd.version
         ? h('div', {}, h('b', {}, 'Version ' + upd.version), ` offered · ${(upd.size / 1048576).toFixed(1)} MB · SHA-256 `, h('span', { class: 'mono small' }, upd.hash.slice(0, 16) + '…'),
             ' · signed with release key ', h('span', { class: 'mono small' }, upd.keyId))
@@ -825,9 +878,8 @@ pages.settings = async () => {
         h('td', {}, String(v.count)), h('td', { class: 'mono' }, v.version),
         h('td', {}, !v.older && v.version !== '?' ? st('approved', 'current')
           : v.selfUpdate ? st('pending', 'will update')
-          : st('rejected', 'update manually (no self update before 1.3)'))))) : null),
-    h('h2', {}, 'Alarm sound for CRITICAL messages'),
-    h('div', { class: 'panel' },
+          : st('rejected', 'update manually (no self update before 1.3)'))))) : null]],
+    ['sound', 'Alarm sound', [
       snd.hash
         ? h('div', {}, `${snd.ext.toUpperCase()}, ${Math.round(snd.size / 1024)} KB · SHA-256 `, h('span', { class: 'mono small' }, snd.hash),
           h('div', {}, h('audio', { controls: true, src: '/api/sound/file?h=' + snd.hash, preload: 'none' })))
@@ -837,8 +889,8 @@ pages.settings = async () => {
           if (!confirm('Remove the alarm sound? Clients fall back to their built-in sound.')) return;
           await api('DELETE', '/sound'); toast('removed'); route();
         }, e.target) }, 'Remove') : null),
-      h('div', { class: 'small muted' }, '.wav or .mp3, at most 5 MB. Clients download it when it changed (at start).')),
-    h('h2', {}, 'server.json'),
+      h('div', { class: 'small muted' }, '.wav or .mp3, at most 5 MB. Clients download it when it changed (at start).')]],
+    ['config', 'server.json', [
     h('p', { class: 'muted' }, 'JSON with comments. Most settings need a restart of the server; "Save and restart" does that in a few seconds without stopping the service. ',
       'Groups and the access list apply immediately and are edited on their own pages. A copy of the previous file is kept as server.json.bak.'),
     text,
@@ -849,7 +901,8 @@ pages.settings = async () => {
       h('button', { onclick: e => guarded(async () => {
         if (!confirm('Restart the server now?')) return;
         await api('POST', '/restart'); toast('restarting …'); setTimeout(route, 4000);
-      }, e.target) }, 'Restart server')));
+      }, e.target) }, 'Restart server'))]],
+  ]));
 };
 
 /**
@@ -883,7 +936,7 @@ function reportPanel(rp) {
   const state = rp.lastError
     ? h('div', { class: 'notice bad', style: 'margin-top:10px' }, `Last attempt ${fmt(Date.parse(rp.lastAttempt))} failed: ${rp.lastError} – tried again every 30 minutes.`)
     : rp.lastSent ? h('div', { class: 'small muted', style: 'margin-top:6px' }, `Last report sent for the period up to ${fmt(Date.parse(rp.lastSent))}.`) : null;
-  return h('div', { class: 'panel' },
+  return h('div', {},
     h('div', { class: 'small muted', style: 'margin-bottom:10px' },
       'Once a day the server mails a summary of the period since the last report: messages and delivery, clients and versions, ',
       'registrations waiting, warnings and errors from server.log (grouped), and the changes made in the web admin. ',
@@ -931,8 +984,13 @@ pages.log = async () => {
 (async () => {
   try {
     me = await api('GET', '/me');
-    document.getElementById('who').textContent = `${me.user} · ${me.address} · ${me.server.machine}`;
-    document.getElementById('ver').textContent = me.server.version ? 'v' + me.server.version : '';
+    // top bar: avatar with the first letter of the account name (after the domain), name, details as tooltip
+    const box = document.getElementById('userbox');
+    const account = String(me.user || '?').split('\\').pop();
+    box.querySelector('.avatar').textContent = account.slice(0, 1).toUpperCase();
+    box.querySelector('.user-name').textContent = me.user;
+    box.title = `Logged on as ${me.user}\nfrom ${me.address}\nServer: ${me.server.machine}`;
+    document.getElementById('ver').textContent = me.server.version ? 'Admin · version ' + me.server.version : 'Admin';
     document.title = `Message Router ${me.server.version || ''} – Admin`.replace('  ', ' ');
     await route();
   } catch (e) {

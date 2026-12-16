@@ -177,7 +177,9 @@ Uninstall: `install-server.ps1 -Uninstall` (keeps the data folder) or `-Uninstal
 ## Web admin
 
 The server has a web interface for everyday administration: **https://SERVER:47843/** (the address is shown at the
-end of `install-server.ps1` and in `server.log`).
+end of `install-server.ps1` and in `server.log`). The pages are grouped in a side menu (Messages, Clients,
+Administration); the top bar shows how many registrations wait for approval and switches the appearance between
+automatic (as Windows), light and dark. In narrow windows the menu opens with the ☰ button.
 
 | Page | What you can do |
 |---|---|
