@@ -876,7 +876,9 @@ key (also senders) and is not signed; it is played, never executed.
 ASP.NET Core Kestrel inside the server process (`WebAdmin.cs`), started by `ServerHost` when `web.port > 0`
 (default **TCP 47843**, `web.listen` default `::`). HTTP/1.1 only (Windows authentication needs connection-bound
 authentication), HTTPS only, no server header, maximum request body 5 MiB + 64 KiB (alarm sound upload). The UI
-(`Web/index.html`, `app.js`, `app.css`, `favicon.svg`) is embedded in the EXE.
+(`Web/index.html`, `app.js`, `app.css`, `favicon.svg`) is embedded in the EXE. `app.js` contains a JavaScript port of the markup
+parser (`Markup.Parse` / `ParseInline` in `MessageRouter.Shared/Markup.cs`): the preview on *Send message* and the
+message dialog show a text the way the client's pop-up does. A change of the markup language must be made in both.
 
 **Certificate**: `web.certificate` = thumbprint of a certificate with private key in `LocalMachine\My` (then
 `CurrentUser\My`). Without it a self-signed RSA 2048 / SHA-256 certificate (`CN=Message Router <machine>`, 5 years,

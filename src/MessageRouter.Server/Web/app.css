@@ -423,7 +423,7 @@ details.help[open] summary { margin-bottom: 6px; }
 .pv-body { padding: 12px; }
 .pv-from { font-size: 12px; color: var(--muted); }
 .pv-from:empty { display: none; }
-.pv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; margin-top: 4px; }
+.pv-text { max-height: 260px; overflow: auto; margin-top: 4px; }
 .pv-foot { display: flex; justify-content: flex-end; padding: 0 12px 12px; }
 .pv-btn { border: 1px solid var(--line); border-radius: 6px; padding: 3px 16px; font-size: 12.5px; }
 
@@ -433,3 +433,45 @@ details.help[open] summary { margin-bottom: 6px; }
 .report-preview { margin-top: 14px; display: grid; gap: 6px; }
 .tab-panels h3 { font-size: 14px; margin: 18px 0 8px; }
 tr:has(input.cell-input) > td, tr:has(.who) > td { vertical-align: middle; }
+
+/* ---- message text as the client shows it (renderMarkup() in app.js): the pop-up is white in every theme ---- */
+.markup { font: 14px/1.45 "Segoe UI", var(--font); color: #1f2937; overflow-wrap: anywhere; }
+.markup .md-p, .markup .md-li { white-space: pre-wrap; }
+.markup .md-h1 { font-size: 1.45em; font-weight: 700; margin: 4px 0; }
+.markup .md-h2 { font-size: 1.18em; font-weight: 700; margin: 3px 0 1px; }
+.markup .md-li { position: relative; padding-left: 18px; }
+.markup .md-li::before { content: "\2022"; position: absolute; left: 4px; }
+.markup hr { border: 0; border-top: 1px solid #707070; margin: 6px 0; }
+.markup .b { font-weight: 700; } .markup .i { font-style: italic; }
+.markup .u { text-decoration-line: underline; } .markup .s { text-decoration-line: line-through; }
+.markup .u.s { text-decoration-line: underline line-through; }
+.markup .code { font-family: Consolas, var(--mono); font-size: .95em; }
+.markup .mc-red { color: #c00000; } .markup .mc-green { color: #008000; } .markup .mc-blue { color: #0050c8; }
+.markup .mc-orange { color: #e07000; } .markup .mc-gray { color: #707070; } .markup .mc-purple { color: #800080; }
+.popup-preview .pv-body { background: #fff; color: #1f2937; }
+.popup-preview .pv-from { color: #6b7280; }
+.popup-preview .pv-foot { background: #fff; }
+.popup-preview .pv-btn { border-color: #d1d5db; color: #1f2937; }
+.pv-empty { color: #9ca3af; }
+.markup-paper { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; max-height: 50vh; overflow: auto; }
+
+/* ---- Messages list ---- */
+.msg-table td { vertical-align: middle; padding-top: 11px; padding-bottom: 11px; }
+.msg-row td:first-child { box-shadow: inset 3px 0 0 var(--sev-c, transparent); }
+.msg-row.LOW { --sev-c: #3b82f6; } .msg-row.MEDIUM { --sev-c: #ca8a04; } .msg-row.HIGH { --sev-c: #ea580c; } .msg-row.CRITICAL { --sev-c: #dc2626; }
+.msg-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+td.msg-cell { width: 100%; max-width: 0; padding-left: 16px; }
+.msg-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.msg-line .sev { flex: none; font-size: 10.5px; }
+.msg-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-preview { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.msg-meta { display: flex; gap: 6px; font-size: 12.5px; color: var(--muted); margin-top: 3px; min-width: 0; }
+.msg-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-meta > span:first-child { color: var(--text); flex: none; max-width: 45%; }
+.msg-meta .arrow { flex: none; }
+td.deliv-cell { width: 200px; min-width: 170px; }
+.deliv-text { font-size: 13px; }
+.deliv.ok .deliv-text b { color: var(--ok); } .deliv.bad .deliv-text b { color: var(--err); } .deliv.open .deliv-text b { color: var(--warn); }
+.stack.thin { height: 6px; margin: 5px 0 3px; }
+td.sent-cell { text-align: right; }
+.msg-table th:last-child { text-align: right; }

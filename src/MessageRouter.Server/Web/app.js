@@ -261,6 +261,83 @@ function vcmp(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
   return 0;
 }
+// ------------------------------------------------------------------------------------------------ markup
+// JavaScript port of MessageRouter.Shared/Markup.cs (Parse / ParseInline), so the web admin shows a message the way
+// the client's pop-up does. Keep both in step. The result is built with DOM nodes only (never innerHTML).
+const MARKUP_COLORS = ['red', 'green', 'blue', 'orange', 'gray', 'purple'];
+const MK = { B: 1, I: 2, U: 4, S: 8, C: 16 };
+/**
+ * Parses the inline formatting of one line into runs (see Markup.ParseInline): styles are toggles, colours nest,
+ * a marker only opens before a non-space when a closing marker follows, and only closes after a non-space.
+ * @returns {Array<{text: string, style: number, color: number}>}
+ */
+function markupInline(s) {
+  const runs = [];
+  let buf = '', style = 0, i = 0;
+  const colors = [];
+  const flush = () => { if (buf) { runs.push({ text: buf, style, color: colors.length ? colors[colors.length - 1] : 0 }); buf = ''; } };
+  const ws = ch => /\s/.test(ch);
+  const toggle = (m, f) => {
+    if (s.substr(i, m.length) !== m) return false;
+    const on = (style & f) !== 0;
+    if (!on && i + m.length < s.length && !ws(s[i + m.length]) && s.indexOf(m, i + m.length) > 0) { flush(); style |= f; i += m.length; return true; }
+    if (on && i - 1 >= 0 && !ws(s[i - 1])) { flush(); style &= ~f; i += m.length; return true; }
+    return false;
+  };
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\' && i + 1 < s.length && '\\*_~`[]#-'.includes(s[i + 1])) { buf += s[i + 1]; i += 2; continue; }
+    if (style & MK.C) {
+      if (c === '`') { flush(); style &= ~MK.C; } else buf += c;
+      i++; continue;
+    }
+    if (c === '`' && s.indexOf('`', i + 1) > i) { flush(); style |= MK.C; i++; continue; }
+    // "**" before "*", otherwise bold would be read as two italic markers
+    if (toggle('**', MK.B) || toggle('__', MK.U) || toggle('~~', MK.S) || toggle('*', MK.I)) continue;
+    if (c === '[') {
+      const close = s.indexOf(']', i);
+      if (close > i) {
+        const tag = s.slice(i + 1, close).toLowerCase();
+        const idx = MARKUP_COLORS.indexOf(tag);
+        if (idx >= 0) { flush(); colors.push(idx + 1); i = close + 1; continue; }
+        if (tag.startsWith('/') && (tag === '/' || MARKUP_COLORS.includes(tag.slice(1))) && colors.length) { flush(); colors.pop(); i = close + 1; continue; }
+      }
+    }
+    buf += c; i++;
+  }
+  flush();
+  return runs;
+}
+/** Parses markup text into lines { kind: 'p'|'h1'|'h2'|'li'|'hr', runs } (see Markup.Parse); trailing empty lines are dropped. */
+function markupParse(text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').map(raw => {
+    const line = raw.trimEnd(), t = line.trimStart();
+    if (t === '---' || t === '***' || t === '___') return { kind: 'hr', runs: [] };
+    if (t.startsWith('## ')) return { kind: 'h2', runs: markupInline(t.slice(3)) };
+    if (t.startsWith('# ')) return { kind: 'h1', runs: markupInline(t.slice(2)) };
+    if (t.startsWith('- ') || t.startsWith('* ') || t.startsWith('• ')) return { kind: 'li', runs: markupInline(t.slice(2)) };
+    return { kind: 'p', runs: markupInline(line) };
+  });
+  while (lines.length && lines[lines.length - 1].kind === 'p' && !lines[lines.length - 1].runs.length) lines.pop();
+  return lines;
+}
+/**
+ * A message text as the client shows it: format "markup" rendered (headings, bullets, rules, bold, italic,
+ * underline, strike, code, colours), format "plain" line by line as it is.
+ * @returns {HTMLElement} div.markup
+ */
+function renderMarkup(text, format) {
+  const lines = format === 'plain'
+    ? String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').map(l => ({ kind: 'p', runs: l ? [{ text: l, style: 0, color: 0 }] : [] }))
+    : markupParse(text);
+  return h('div', { class: 'markup' }, lines.map(ln => ln.kind === 'hr' ? h('hr')
+    : h('div', { class: 'md-' + ln.kind }, ln.runs.length ? ln.runs.map(r => {
+        const cls = [r.style & MK.B ? 'b' : '', r.style & MK.I ? 'i' : '', r.style & MK.U ? 'u' : '', r.style & MK.S ? 's' : '',
+          r.style & MK.C ? 'code' : '', r.color ? 'mc-' + MARKUP_COLORS[r.color - 1] : ''].filter(Boolean).join(' ');
+        return cls ? h('span', { class: cls }, r.text) : r.text;
+      }) : ' ')));
+}
+
 /** Avatar circle with the first letter of a UPN or account name. */
 const avatar = name => h('span', { class: 'avatar sm', 'aria-hidden': 'true' }, String(name || '?').split('\\').pop().slice(0, 1).toUpperCase());
 /**
@@ -703,15 +780,17 @@ pages.messages = async () => {
     }
     const filtered = Object.values(c).some(Boolean);
     reset.hidden = !filtered;
-    body.replaceChildren(...(r.items.length ? r.items.map(m => h('tr', { class: 'click', onclick: () => guarded(() => showMessage(m.id)) },
-        h('td', { class: 'nowrap' }, fmt(m.createdAt)), h('td', {}, sev(m.severity)),
-        h('td', {}, m.fromLabel || m.sender, m.fromLabel ? h('div', { class: 'small muted' }, m.sender) : null),
-        h('td', {}, m.targets),
-        h('td', {}, h('b', {}, m.title || ''), h('div', { class: 'small muted' }, m.preview)),
-        h('td', { class: 'nowrap' }, deliveryPill(m),
-          h('div', { class: 'small muted' }, [m.received ? `${m.received} received` : '', m.pending ? `${m.pending} open` : '',
-            m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · ')))))
-      : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, filtered ? 'No message matches the filters.' : 'No messages yet. ',
+    // one row per message: severity accent on the left; title, preview and "from → to" in one column;
+    // delivery as a bar with the counts; the time relative, with the exact time below
+    body.replaceChildren(...(r.items.length ? r.items.map(m => h('tr', { class: 'click msg-row ' + m.severity, tabindex: 0,
+        onclick: () => guarded(() => showMessage(m.id)), onkeydown: e => { if (e.key === 'Enter') guarded(() => showMessage(m.id)); } },
+        h('td', { class: 'msg-cell' },
+          h('div', { class: 'msg-line' }, sev(m.severity), h('span', { class: 'msg-title' }, m.title || h('span', { class: 'muted' }, '(no title)'))),
+          m.preview ? h('div', { class: 'msg-preview', title: m.preview }, m.preview) : null,
+          h('div', { class: 'msg-meta' }, h('span', { title: m.sender }, m.fromLabel || m.sender), h('span', { class: 'arrow' }, '→'), h('span', { title: m.targets }, m.targets))),
+        h('td', { class: 'deliv-cell' }, deliveryBar(m)),
+        h('td', { class: 'nowrap sent-cell', title: fmt(m.createdAt) }, h('div', {}, ago(m.createdAt)), h('div', { class: 'small muted' }, fmt(m.createdAt).slice(0, 16)))))
+      : [h('tr', {}, h('td', { colspan: 3, class: 'empty' }, filtered ? 'No message matches the filters.' : 'No messages yet. ',
           filtered ? null : h('a', { href: '#send' }, 'Send one')))]));
     info.textContent = r.total ? `${r.offset + 1}–${r.offset + r.items.length} of ${r.total}` : '';
     prev.disabled = r.offset === 0;
@@ -724,16 +803,23 @@ pages.messages = async () => {
   [severity, state, sender].forEach(x => x.addEventListener('change', reload));
   render(pageHead('Messages', null, h('a', { class: 'button primary', href: '#send' }, 'Send message')),
     h('div', { class: 'toolbar filters' }, q, severity, state, sender, user, reset, h('span', { class: 'grow' }), h('button', { onclick: () => guarded(load) }, 'Refresh')),
-    table(['Sent', 'Severity', 'From', 'To', 'Title / text', 'Status'], body),
+    h('div', { class: 'scroll msg-table' }, h('table', {}, h('thead', {}, h('tr', {}, ['Message', 'Delivery', 'Sent'].map(x => h('th', {}, x)))), body)),
     h('div', { class: 'pager' }, info, h('span', { class: 'grow' }), prev, next));
   await load();
 };
-/** Delivery state of a history row as one pill: green when all confirmed, red with timeouts or not delivered, else yellow. */
-function deliveryPill(m) {
-  const text = `${m.confirmed}/${m.recipients} confirmed`;
-  if (m.recipients && m.confirmed === m.recipients) return st('confirmed', text);
-  if (m.timeouts || m.expired) return st('rejected', text);
-  return st('pending', text);
+/**
+ * Delivery state of a history row: a bar with the share of every recipient state, "n/m confirmed" in
+ * green (all confirmed), red (timeouts or not delivered) or yellow (still open), and the other counts.
+ */
+function deliveryBar(m) {
+  const parts = [['confirmed', m.confirmed, 'confirmed'], ['received', m.received, 'shown, not confirmed'], ['pending', m.pending, 'waiting (offline)'],
+    ['timeout', m.timeouts, 'timeout'], ['expired', m.expired, 'not delivered']];
+  const cls = m.recipients && m.confirmed === m.recipients ? 'ok' : m.timeouts || m.expired ? 'bad' : 'open';
+  return h('div', { class: 'deliv ' + cls, title: parts.filter(p => p[1]).map(p => `${p[1]} ${p[2]}`).join('\n') },
+    h('div', { class: 'deliv-text' }, h('b', {}, `${m.confirmed}/${m.recipients}`), ' confirmed'),
+    m.recipients ? h('div', { class: 'stack thin' }, parts.map(([k, n]) => n ? css(h('div', { class: 'seg ' + k }), { flexGrow: n }) : null)) : null,
+    h('div', { class: 'small muted' }, [m.received ? `${m.received} shown` : '', m.pending ? `${m.pending} waiting` : '',
+      m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · ')));
 }
 
 /**
@@ -749,7 +835,7 @@ async function showMessage(id) {
       h('span', {}, 'to ', h('b', {}, m.targets)),
       h('span', {}, m.timeout ? `display time ${m.timeout} s` : 'shown until confirmed'),
       h('span', {}, `delivery until ${fmt(m.expiresAt)}`)),
-    h('pre', { class: 'text' }, m.text),
+    h('div', { class: 'markup-paper' }, renderMarkup(m.text, m.format)),
     h('h3', {}, 'Recipients'),
     table(['User', 'State', 'Received', 'Confirmed', 'Clients'], m.recipients.map(r => h('tr', {},
       h('td', {}, r.upn), h('td', {}, st(r.state, stateLabel[r.state])),
@@ -774,7 +860,7 @@ pages.send = async () => {
   const timeout = h('input', { type: 'number', min: 0, max: 604800, value: 0, class: 'num' });
   const presets = segmented([['0', 'until confirmed'], ['30', '30 s'], ['60', '1 min'], ['300', '5 min']], '0', v => { timeout.value = v; });
   timeout.addEventListener('input', () => presets.set(timeout.value));
-  const format = segmented([['markup', 'Formatted'], ['plain', 'Plain text']], 'markup');
+  const format = segmented([['markup', 'Formatted'], ['plain', 'Plain text']], 'markup', () => preview());
   const from = h('input', { type: 'text', maxlength: 100, placeholder: 'optional, e.g. IT department' });
   const result = h('div');
 
@@ -787,9 +873,7 @@ pages.send = async () => {
     pvHead.querySelector('.pv-sev').textContent = severity.value;
     pvTitle.textContent = title.value || 'Message';
     pvFrom.textContent = from.value ? 'From: ' + from.value : '';
-    const plain = text.value.replace(/\[\/?(red|green|blue|orange|gray|grey|purple)\]/gi, '').replace(/(\*\*|__|~~|`)/g, '');
-    pvText.textContent = plain || 'The text appears here.';
-    pvText.classList.toggle('muted', !plain);
+    pvText.replaceChildren(text.value.trim() ? renderMarkup(text.value, format.value) : h('span', { class: 'pv-empty' }, 'The text appears here.'));
   }
   [title, text, from].forEach(x => x.addEventListener('input', preview));
   preview();

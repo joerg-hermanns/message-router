@@ -2,7 +2,8 @@ using System.Text;
 
 // Markup.cs - parser and renderers for the message text format "markup". The client renders popups with ToRtf
 // (RichTextBox) and tray balloons / history lists with ToPlain; the server uses it for its web admin and
-// command line output. The parser never fails: anything it does not understand is shown as literal text.
+// command line output. app.js of the web admin has a JavaScript port of Parse / ParseInline - keep both in step.
+// The parser never fails: anything it does not understand is shown as literal text.
 
 namespace MessageRouter.Shared;
 
