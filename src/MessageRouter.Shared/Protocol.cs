@@ -208,6 +208,8 @@ public sealed class RegisterMsg : ProtoMsg
     public List<string> Addresses { get; set; } = [];
     /// <summary>Protocol version of the sender of this message (<see cref="Protocol.Version"/>).</summary>
     public string Version { get; set; } = Protocol.Version;
+    /// <summary>End of a running "Silence for ..." on this client (Unix ms), 0 = not silenced. Since 1.5.14.</summary>
+    public long SilencedUntil { get; set; }
 }
 
 /// <summary>
@@ -218,6 +220,8 @@ public sealed class RegisterMsg : ProtoMsg
 /// </summary>
 public sealed class HeartbeatMsg : ProtoMsg
 {
+    /// <summary>End of a running "Silence for ..." on this client (Unix ms), 0 = not silenced. Since 1.5.14.</summary>
+    public long SilencedUntil { get; set; }
     /// <summary>Same as <see cref="RegisterMsg.InstanceId"/>.</summary>
     public string InstanceId { get; set; } = "";
     /// <summary>Same as <see cref="RegisterMsg.Port"/> (may change after the socket was recreated).</summary>
@@ -261,6 +265,11 @@ public sealed class StatusMsg : ProtoMsg
     public string? SupportMail { get; set; }
     /// <summary>Clients wait a random time up to this before they download, so not all load at once.</summary>
     public int UpdateSpreadSeconds { get; set; }
+    /// <summary>
+    /// The administrator ended this client's silence in the web admin: the client ends it and reports
+    /// <see cref="HeartbeatMsg.SilencedUntil"/> 0. Also sent unsolicited, so it applies at once. Since 1.5.14.
+    /// </summary>
+    public bool EndSilence { get; set; }
 }
 
 /// <summary>

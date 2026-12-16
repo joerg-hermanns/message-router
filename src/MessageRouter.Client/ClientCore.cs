@@ -106,6 +106,17 @@ public sealed class ClientCore : IDisposable
     /// of a message that is already shown, so the subscriber must de-duplicate by <see cref="HistoryEntry.MsgId"/>.
     /// </summary>
     public event Action<HistoryEntry>? MessageArrived;
+    /// <summary>Raised on the UI thread when the administrator ended this client's silence (StatusMsg.EndSilence).</summary>
+    public event Action? SilenceEndRequested;
+    /// <summary>End of the user's "Silence for ..." (Unix ms, 0 = none); reported to the server with every register and heartbeat.</summary>
+    public long SilencedUntil { get; private set; }
+
+    /// <summary>Sets <see cref="SilencedUntil"/> (UI thread) and reports it to the server right away.</summary>
+    public void ReportSilence(long until)
+    {
+        SilencedUntil = until;
+        _kick.Release();
+    }
     /// <summary>Raised on the UI thread with a message id when the server asks to close that popup (confirmed elsewhere).</summary>
     public event Action<string>? MessageDismissed;
 
@@ -211,7 +222,7 @@ public sealed class ClientCore : IDisposable
                     status = await _link.RequestAsync<StatusMsg>(new RegisterMsg
                     {
                         Kind = Kinds.Client, Identity = Upn, Machine = Machine, OsUser = Identity.OsUser, InstanceId = InstanceId,
-                        Port = _link.LocalPort, Addresses = Net.LocalAddresses(), Version = AppInfo.Version,
+                        Port = _link.LocalPort, Addresses = Net.LocalAddresses(), Version = AppInfo.Version, SilencedUntil = SilencedUntil,
                     }, includeKey: true, ct: ct);
                     _needRegister = false;
                 }
@@ -219,7 +230,7 @@ public sealed class ClientCore : IDisposable
                 {
                     status = await _link.RequestAsync<StatusMsg>(new HeartbeatMsg
                     {
-                        InstanceId = InstanceId, Port = _link.LocalPort, Addresses = Net.LocalAddresses(),
+                        InstanceId = InstanceId, Port = _link.LocalPort, Addresses = Net.LocalAddresses(), SilencedUntil = SilencedUntil,
                     }, ct: ct);
                 }
                 failures = 0;
@@ -228,6 +239,7 @@ public sealed class ClientCore : IDisposable
                 {
                     case RegStatus.Approved:
                         SetState(ConnState.Online, $"connected to {Locator.Display}");
+                        if (status.EndSilence && SilencedUntil > 0) _ui.Post(_ => SilenceEndRequested?.Invoke(), null);
                         // Order matters: closes that could not be reported while offline go first, then the
                         // hash-driven syncs. Each Sync* compares a hash from the status with the local copy and only
                         // talks to the server when it differs, so a normal heartbeat costs no extra requests.
@@ -319,6 +331,10 @@ public sealed class ClientCore : IDisposable
                 break;
             case DismissMsg dm:
                 _ui.Post(_ => MessageDismissed?.Invoke(dm.MsgId), null);
+                break;
+            // unsolicited status: only used for "the administrator ended your silence" (applies without waiting for the heartbeat)
+            case StatusMsg { EndSilence: true }:
+                if (SilencedUntil > 0) _ui.Post(_ => SilenceEndRequested?.Invoke(), null);
                 break;
         }
     }

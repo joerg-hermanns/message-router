@@ -148,13 +148,14 @@ internal sealed class TrayApp : ApplicationContext
         _core.StateChanged += OnStateChanged;
         _core.RightsChanged += OnRightsChanged;
         _core.MessageArrived += OnMessageArrived;
+        _core.SilenceEndRequested += () => { if (_silence.IsActive(Protocol.Now)) EndSilence(byUser: false, byAdmin: true); };
         _core.Updater.Ready += TryUpdate;
         _updateTimer.Tick += (_, _) => TryUpdate();
         _core.MessageDismissed += id => _popups.FirstOrDefault(p => p.Entry.MsgId == id)?.CloseWith(CloseReason.Dismissed);
         _core.Start();
         if (_silence.Until > 0)
         {
-            if (_silence.IsActive(Protocol.Now)) _log.Info($"Silence continues until {LocalTime(_silence.Until)}");
+            if (_silence.IsActive(Protocol.Now)) { _log.Info($"Silence continues until {LocalTime(_silence.Until)}"); _core.ReportSilence(_silence.Until); }
             else EndSilence(byUser: false);           // ended while the client was not running
         }
         UpdateSilenceUi();
@@ -238,21 +239,27 @@ internal sealed class TrayApp : ApplicationContext
     private void StartSilence(string label, TimeSpan duration)
     {
         _silence.Start(duration, Protocol.Now);
+        _core.ReportSilence(_silence.Until);
         _log.Info($"Silence for {label}, until {LocalTime(_silence.Until)}");
         UpdateSilenceUi();
         _tray.ShowBalloonTip(5000, "Message Router",
             $"Silenced until {LocalTime(_silence.Until)}. Messages are kept in the message history; CRITICAL messages are still shown.", ToolTipIcon.Info);
     }
 
-    /// <summary>Ends the silence (menu or time over) and tells the user how many messages came in meanwhile.</summary>
-    private void EndSilence(bool byUser)
+    /// <summary>
+    /// Ends the silence (menu, time over, or the administrator in the web admin) and tells the user how many
+    /// messages came in meanwhile.
+    /// </summary>
+    private void EndSilence(bool byUser, bool byAdmin = false)
     {
         int missed = _silence.End();
-        _log.Info($"Silence ended ({(byUser ? "by the user" : "time over")}), {missed} message(s) not shown");
+        _core.ReportSilence(0);
+        _log.Info($"Silence ended ({(byAdmin ? "by the administrator" : byUser ? "by the user" : "time over")}), {missed} message(s) not shown");
         UpdateSilenceUi();
-        if (missed > 0)
+        var head = byAdmin ? "Your administrator ended the silence." : "Silence ended.";
+        if (missed > 0 || byAdmin)
             _tray.ShowBalloonTip(8000, "Message Router",
-                $"Silence ended. {missed} message(s) arrived meanwhile - see the message history.", ToolTipIcon.Info);
+                missed > 0 ? $"{head} {missed} message(s) arrived meanwhile - see the message history." : head, ToolTipIcon.Info);
     }
 
     /// <summary>Menu texts and tooltip for the silence state.</summary>
@@ -264,6 +271,7 @@ internal sealed class TrayApp : ApplicationContext
         _endSilenceItem.Visible = on;
         _endSilenceItem.Text = on && _silence.Missed > 0 ? $"End silence ({_silence.Missed} message(s) so far)" : "End silence";
         UpdateTip();
+        UpdateIcon();
     }
 
     /// <summary>Opens the tray menu at the mouse like a right click does (NotifyIcon has no public method for it).</summary>
@@ -299,7 +307,7 @@ internal sealed class TrayApp : ApplicationContext
     private void UpdateIcon()
     {
         var old = _tray.Icon;
-        _tray.Icon = Art.TrayIcon(_core.State, _popups.Count);
+        _tray.Icon = Art.TrayIcon(_core.State, _popups.Count, _silence.IsActive(Protocol.Now));
         old?.Dispose();
     }
 

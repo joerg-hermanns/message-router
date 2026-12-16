@@ -532,12 +532,27 @@ internal sealed partial class WebAdmin : IAsyncDisposable
 
         // -------------------------------------------------------------------------- sessions, history
         // GET /api/sessions[?all=true] - running client instances (Clients online page); all=true includes offline ones.
-        // Response: [ { instanceId, upn, machine, port, addresses, observed, version, startedAt, lastSeen, online } ]
+        // Response: [ { instanceId, upn, machine, port, addresses, observed, version, startedAt, lastSeen, online,
+        //              silencedUntil (Unix ms, 0 = not silenced), silenceEnding (an admin asked to end it, not done yet) } ]
         api.MapGet("/sessions", (bool? all) =>
-            Ok((all == true ? db.AllSessions() : db.OnlineSessions()).Select(s => new
+            Ok((all == true ? db.AllSessions() : db.OnlineSessions()).Select(s =>
             {
-                s.InstanceId, s.Upn, s.Machine, s.Port, s.Addresses, s.Observed, s.Version, s.StartedAt, s.LastSeen, s.Online,
+                var sil = s.Online ? _h.Server.SilenceOf(s.InstanceId) : null;
+                return new
+                {
+                    s.InstanceId, s.Upn, s.Machine, s.Port, s.Addresses, s.Observed, s.Version, s.StartedAt, s.LastSeen, s.Online,
+                    silencedUntil = sil?.Until ?? 0, silenceEnding = sil?.EndRequested ?? false,
+                };
             })));
+
+        // POST /api/sessions/{instanceId}/end-silence - end the "Silence for ..." of a client (Clients online page).
+        // The client gets the request at once and with every heartbeat answer until it reports the end.
+        api.MapPost("/sessions/{instanceId}/end-silence", (HttpContext ctx, string instanceId) =>
+        {
+            if (!_h.Server.EndSilence(instanceId, User(ctx))) return Bad("This client is not silenced (any more) or not online.");
+            Audit(ctx, $"ended the silence of client {instanceId}");
+            return Ok(new { ok = true });
+        });
 
         // GET /api/messages?limit=N&user=UPN - message history, newest first (limit 1..2000, default 200; user = only messages to that UPN).
         // Response: [ { id, createdAt, sender, fromLabel, targets, title, severity, timeout, preview, recipients,

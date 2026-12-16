@@ -101,7 +101,8 @@ internal static class Art
     /// <param name="state">Connection state, selects the dot color.</param>
     /// <param name="unread">Number of open popups; when &gt; 0 the dot turns orange regardless of the state.</param>
     /// <returns>A new icon that owns its own handle; the caller disposes it (see TrayApp.UpdateIcon).</returns>
-    public static Icon TrayIcon(ConnState state, int unread)
+    /// <param name="silenced">"Silence for ..." is running: violet bubble with a white slash through it (muted).</param>
+    public static Icon TrayIcon(ConnState state, int unread, bool silenced = false)
     {
         int size = 32;
         using var bmp = new Bitmap(size, size);
@@ -109,11 +110,23 @@ internal static class Art
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using var path = Bubble(new RectangleF(1, 3, 28, 20), 6);
-            using var fill = new SolidBrush(Color.FromArgb(0x1E, 0x4F, 0x9A));
+            using var fill = new SolidBrush(silenced ? Color.FromArgb(0x7C, 0x3A, 0xED) : Color.FromArgb(0x1E, 0x4F, 0x9A));
             g.FillPath(fill, path);
             using var line = new Pen(Color.White, 2.2f);
-            g.DrawLine(line, 7, 10, 23, 10);
-            g.DrawLine(line, 7, 15, 18, 15);
+            if (silenced)
+            {
+                // muted: the text lines faint, a bold slash from top left to bottom right
+                using var faint = new Pen(Color.FromArgb(0x90, Color.White), 2.2f);
+                g.DrawLine(faint, 7, 10, 23, 10);
+                g.DrawLine(faint, 7, 15, 18, 15);
+                using var slash = new Pen(Color.White, 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(slash, 5, 4, 25, 22);
+            }
+            else
+            {
+                g.DrawLine(line, 7, 10, 23, 10);
+                g.DrawLine(line, 7, 15, 18, 15);
+            }
             var dot = state switch
             {
                 ConnState.Online => Color.FromArgb(0x22, 0xB0, 0x45),

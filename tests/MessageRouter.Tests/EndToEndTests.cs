@@ -132,6 +132,51 @@ public sealed class EndToEndTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Client_reports_silence_and_the_admin_can_end_it()
+    {
+        using var key = KeyPair.Create();
+        using var client = new ServerLink(key, Opts());
+        var inbox = new BlockingCollection<ProtoMsg>();
+        client.Unsolicited += inbox.Add;
+        await client.ConnectAsync();
+        var instance = Protocol.NewId();
+        await client.RequestAsync<StatusMsg>(new RegisterMsg
+        {
+            Kind = Kinds.Client, Identity = "anna@hego.intra", Machine = "PC1", InstanceId = instance, Port = client.LocalPort, Addresses = ["127.0.0.1"],
+        }, includeKey: true);
+        _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+        HeartbeatMsg Hb(long until) => new() { InstanceId = instance, Port = client.LocalPort, Addresses = ["127.0.0.1"], SilencedUntil = until };
+
+        var st = await client.RequestAsync<StatusMsg>(Hb(0));
+        Assert.Null(_server.SilenceOf(instance));
+        Assert.False(_server.EndSilence(instance, "admin"));              // nothing to end
+
+        // the user chose "Silence for 1 hour"
+        var until = Protocol.Now + 3_600_000;
+        st = await client.RequestAsync<StatusMsg>(Hb(until));
+        Assert.False(st.EndSilence);
+        Assert.Equal(until, _server.SilenceOf(instance)!.Value.Until);
+
+        // the administrator ends it: at once (unsolicited) and in every heartbeat answer until the client reports the end
+        Assert.True(_server.EndSilence(instance, @"HEGO\admin"));
+        Assert.True(inbox.TryTake(out var push, TimeSpan.FromSeconds(5)), "no unsolicited status");
+        Assert.True(Assert.IsType<StatusMsg>(push).EndSilence);
+        Assert.True(_server.SilenceOf(instance)!.Value.EndRequested);
+        st = await client.RequestAsync<StatusMsg>(Hb(until));
+        Assert.True(st.EndSilence);
+
+        st = await client.RequestAsync<StatusMsg>(Hb(0));
+        Assert.False(st.EndSilence);
+        Assert.Null(_server.SilenceOf(instance));
+
+        // the log has the whole story (ASCII only)
+        var log = File.ReadAllText(_cfg.LogFile);
+        Assert.Contains("Client silenced: anna@hego.intra on PC1 until", log);
+        Assert.Contains(@"Web admin HEGO\admin ends the silence of anna@hego.intra on PC1", log);
+        Assert.Contains(@"Silence ended by web admin HEGO\admin: anna@hego.intra on PC1", log);
+    }
+
+    [Fact]
     public async Task Unacknowledged_delivery_is_repeated_and_deleted_key_must_register_again()
     {
         using var key = KeyPair.Create();

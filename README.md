@@ -326,6 +326,9 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
   kept in the message history ("not shown (silenced)") and count as not confirmed on the server (state *timeout*,
   reason *silenced*). CRITICAL messages are still shown with their alarm. The tooltip shows the end; *End silence*
   stops it early; afterwards a balloon tells how many messages came in. The silence survives a restart of the client.
+  While it runs the tray icon is violet with a slash through it. The client reports the silence to the server: the web
+  admin marks the client in *Clients online* (🔕 *silenced until …*), and the administrator can end it there with
+  *End silence* – the client gets that at once and tells the user. Start, change and end are written to `server.log`.
 - **Cannot be ended**: with `"allowExit": false` the tray menu has no *Exit*, and *Start with Windows* is locked (the
   autostart is set by the installer or `--autostart on`). `MessageRouter.exe --exit` (installer, update) still ends it.
   This is a lock for the menu, not a security boundary: the user owns the process and can still end it in Task

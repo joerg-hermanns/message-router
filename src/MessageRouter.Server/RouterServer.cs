@@ -45,6 +45,12 @@ public sealed class RouterServer : IDisposable
     private readonly KeyPair _key;
     private readonly Db _db;
     private readonly ILog _log;
+    /// <summary>
+    /// "Silence for ..." per client instance: until when, and whether an administrator asked to end it. Kept in
+    /// memory only - the clients report it with every heartbeat, so it is back within one interval after a restart.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, SilenceState> _silence = new();
+    private sealed record SilenceState(long Until, string? EndRequestedBy);
     private readonly Groups _groups;
     private readonly SoundStore _sound;
     private readonly UpdateStore _update;
@@ -390,12 +396,13 @@ public sealed class RouterServer : IDisposable
             bool online = _db.UpsertSession(Clean(m.InstanceId, 64), keyHex, reg.Identity, machine, m.Port,
                                             CleanAddresses(m.Addresses), from.ToString(), Clean(m.Version, 20),
                                             replaceOthers: true, out int replaced);
+            NoteSilence(Clean(m.InstanceId, 64), m.SilencedUntil, reg.Identity, machine);
             if (online) _log.Info($"Client online: {reg.Identity} on {machine} (version {Clean(m.Version, 20)}, port {m.Port}, {from.Address})" +
                                   (replaced > 0 ? " - replaces the entry of its previous start" : ""));
             // queued messages for this user can go out right away
             _wake.Release();
         }
-        Answer(keyHex, pk, keyId, m, from, StatusFor(reg));
+        Answer(keyHex, pk, keyId, m, from, StatusFor(reg, Clean(m.InstanceId, 64)));
     }
 
     /// <summary>Display name of a registration kind for log and error texts.</summary>
@@ -410,7 +417,9 @@ public sealed class RouterServer : IDisposable
     /// (version/hash/size/signature), support mail hash and send-rights hash. Update, support mail and send rights
     /// are only revealed to approved clients; the sound info goes to everybody (it is not sensitive).
     /// </remarks>
-    private StatusMsg StatusFor(Registration reg)
+    /// <param name="reg">The peer's registration.</param>
+    /// <param name="instanceId">The client instance (for the end-of-silence request), if known.</param>
+    private StatusMsg StatusFor(Registration reg, string? instanceId = null)
     {
         var (hash, size, ext) = _sound.Info;
         var upd = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? _update.Current : null;
@@ -434,6 +443,8 @@ public sealed class RouterServer : IDisposable
             SupportMail = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? this.SupportMail.Hash : null,
             UpdateSpreadSeconds = upd is null ? 0 : _cfg.ClientUpdateSpreadMinutes * 60,
             // empty hash = the user may not send; sent as null so the client hides "Send message"
+            // the administrator ended this client's silence: repeated until the client reports it ended
+            EndSilence = instanceId != null && _silence.TryGetValue(instanceId, out var sil) && sil.EndRequestedBy != null,
             SendRights = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved
                 ? _rights.For(reg.Identity, KnownUpnsCached()).Hash is { Length: > 0 } h ? h : null
                 : null,
@@ -514,8 +525,9 @@ public sealed class RouterServer : IDisposable
                     bool online = _db.UpsertSession(Clean(hb.InstanceId, 64), c.KeyHex, c.Reg.Identity, c.Reg.Machine, hb.Port,
                                                     CleanAddresses(hb.Addresses), c.From.ToString(), "", replaceOthers: false, out _);
                     if (online) { _log.Info($"Client back online: {c.Reg.Identity} on {c.Reg.Machine}"); _wake.Release(); }
+                    NoteSilence(Clean(hb.InstanceId, 64), hb.SilencedUntil, c.Reg.Identity, c.Reg.Machine);
                 }
-                Answer(c, StatusFor(c.Reg));
+                Answer(c, StatusFor(c.Reg, Clean(hb.InstanceId, 64)));
                 break;
 
             case ByeMsg bye:
@@ -723,6 +735,65 @@ public sealed class RouterServer : IDisposable
             Hash = a.Hash,
             Groups = a.Groups.Select(g => new RightsGroup { Name = g.Key, Members = g.Value }).ToList(),
         };
+    }
+
+    // ------------------------------------------------------------------------------------------ silence
+    /// <summary>
+    /// Takes the silence a client reported (register / heartbeat) and writes every change to server.log:
+    /// started, changed (extended or shortened), ended - with who ended it if it was an administrator.
+    /// </summary>
+    /// <param name="instanceId">Client instance.</param>
+    /// <param name="until">Reported end (Unix ms), 0 = not silenced; values in the past count as 0, more than a day ahead is cut.</param>
+    private void NoteSilence(string instanceId, long until, string upn, string machine)
+    {
+        var now = Protocol.Now;
+        if (until <= now) until = 0;
+        until = Math.Min(until, now + 24L * 3600 * 1000);
+        _silence.TryGetValue(instanceId, out var old);
+        if (until == 0)
+        {
+            if (old is null) return;
+            _silence.TryRemove(instanceId, out _);
+            _log.Info(old.EndRequestedBy != null
+                ? $"Silence ended by web admin {old.EndRequestedBy}: {upn} on {machine}"
+                : $"Silence ended: {upn} on {machine}" + (old.Until <= now ? " (time over)" : " (by the user)"));
+            return;
+        }
+        // a pending end request stays until the client reports the end (an old client may never do so)
+        if (old is not null && Math.Abs(old.Until - until) < 60_000) return;          // unchanged (clock rounding)
+        _silence[instanceId] = new SilenceState(until, old?.EndRequestedBy);
+        _log.Info(old is null
+            ? $"Client silenced: {upn} on {machine} until {LogTime(until)} - only CRITICAL messages are shown there"
+            : $"Silence changed: {upn} on {machine} now until {LogTime(until)}");
+    }
+
+    /// <summary>Server-local time for log lines (ASCII only).</summary>
+    private static string LogTime(long ms) => Protocol.FromUnixMs(ms).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    /// <summary>End of the silence of a client instance (Unix ms) and whether an end was requested; null = not silenced.</summary>
+    public (long Until, bool EndRequested)? SilenceOf(string instanceId) =>
+        _silence.TryGetValue(instanceId, out var s) && s.Until > Protocol.Now ? (s.Until, s.EndRequestedBy != null) : null;
+
+    /// <summary>
+    /// Web admin: ends the silence of a client. The request is sent at once (unsolicited StatusMsg) and repeated in
+    /// every heartbeat answer until the client reports that the silence is over.
+    /// </summary>
+    /// <param name="instanceId">Client instance.</param>
+    /// <param name="account">Web admin account (for the log).</param>
+    /// <returns>False if the client is not silenced (or not online).</returns>
+    /// <remarks>Takes <see cref="_gate"/> itself because it is called from a web request thread.</remarks>
+    public bool EndSilence(string instanceId, string account)
+    {
+        lock (_gate)
+        {
+            if (!_silence.TryGetValue(instanceId, out var s) || s.Until <= Protocol.Now) return false;
+            var ses = _db.GetSession(instanceId);
+            if (ses is not { Online: true }) return false;
+            _silence[instanceId] = s with { EndRequestedBy = account };
+            _log.Info($"Web admin {account} ends the silence of {ses.Upn} on {ses.Machine} (was until {LogTime(s.Until)})");
+            SendToSession(ses, new StatusMsg { Status = RegStatus.Approved, EndSilence = true });
+            return true;
+        }
     }
 
     /// <summary>Send from the web admin (sender = the Windows account logged on to the web admin).</summary>

@@ -778,16 +778,27 @@ pages.online = async () => {
       onclick: () => { list.hidden = !list.hidden; if (list.hidden) openAddr.delete(s.instanceId); else openAddr.add(s.instanceId); } }, 'i');
     return h('td', { class: 'mono small' }, h('span', { class: 'nowrap' }, shown, ' ', info), list);
   };
+  // "Silence for ..." on the client: pill with the end time, and a button to end it (the client gets it at once)
+  const silenceCell = s => !s.silencedUntil ? null : h('div', { class: 'silence' },
+    h('span', { class: 'st silenced', title: 'The user silenced this client: no pop-ups except CRITICAL until ' + fmt(s.silencedUntil) + '. Messages go to the history and count as not confirmed.' },
+      '🔕 silenced until ' + (fmt(s.silencedUntil).slice(0, 10) === fmt(Date.now()).slice(0, 10) ? fmt(s.silencedUntil).slice(11, 16) : fmt(s.silencedUntil).slice(0, 16))),
+    s.silenceEnding ? h('span', { class: 'muted small' }, 'ending …')
+      : h('button', { class: 'small', onclick: e => guarded(async () => {
+          if (!await ask(`End the silence of ${s.upn} on ${s.machine}? Pop-ups are shown there again at once.`, 'End silence')) return;
+          await api('POST', `/sessions/${encodeURIComponent(s.instanceId)}/end-silence`);
+          toast('silence ended'); await load();
+        }, e.target) }, 'End silence'));
   const versionPill = v => !v ? st('offline', '?') : vcmp(v, newest) < 0 ? h('span', { class: 'st pending', title: `older than ${newest}` }, v) : h('span', { class: 'st approved' }, v);
   let rows = [];
   const fill = () => {
     const q = search.value.trim().toLowerCase();
     sessionStorage.setItem('sesSearch', search.value);
     const shown = rows.filter(s => !q || [s.upn, s.machine, s.observed, (s.addresses || []).join(' '), s.version].join(' ').toLowerCase().includes(q));
-    count.textContent = q ? `${shown.length} of ${rows.length} client(s)` : `${rows.length} client(s)`;
-    body.replaceChildren(...(shown.length ? shown.map(s => h('tr', {},
+    const silenced = rows.filter(s => s.silencedUntil).length;
+    count.textContent = (q ? `${shown.length} of ${rows.length} client(s)` : `${rows.length} client(s)`) + (silenced ? ` · ${silenced} silenced` : '');
+    body.replaceChildren(...(shown.length ? shown.map(s => h('tr', { class: s.silencedUntil ? 'is-silenced' : null },
       h('td', { class: 'nowrap' }, h('span', { class: 'who' }, avatar(s.upn), h('span', {}, s.upn),
-        all ? h('span', { class: 'dot' + (s.online ? ' on' : ''), title: s.online ? 'online' : 'offline' }) : null)),
+        all ? h('span', { class: 'dot' + (s.online ? ' on' : ''), title: s.online ? 'online' : 'offline' }) : null), silenceCell(s)),
       h('td', { class: 'nowrap' }, s.machine),
       addrCell(s),
       h('td', { class: 'nowrap' }, versionPill(s.version)),
@@ -806,7 +817,8 @@ pages.online = async () => {
     else if (auto.input.checked && !document.hidden) guarded(load);
   }, 5000);
   render(
-    pageHead('Clients online', 'Running clients with the address they talk from, their version and their last report. Versions older than ' + newest + ' are marked yellow.',
+    pageHead('Clients online', 'Running clients with the address they talk from, their version and their last report. Versions older than ' + newest + ' are marked yellow; ' +
+      'clients whose user chose "Silence for …" are marked 🔕 and can be woken up with "End silence".',
       h('button', { onclick: e => guarded(load, e.target) }, 'Refresh')),
     h('div', { class: 'toolbar' }, show, search, auto, h('span', { class: 'grow' }), count),
     table(['User (UPN)', 'Computer', 'Address', 'Version', 'Online since', 'Last report'], body));
