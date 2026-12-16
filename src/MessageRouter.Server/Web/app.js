@@ -1042,7 +1042,7 @@ pages.groups = async () => {
           h('input', { type: 'text', class: 'gname', value: g.name, placeholder: 'group name', 'aria-label': 'Group name',
             oninput: e => { g.name = e.target.value.trim(); setDirty(); fillDatalist(); } }),
           h('span', { class: 'count-pill' }, `${g.members.length} member${g.members.length === 1 ? '' : 's'}`),
-          rowMenu([['Delete group …', async () => {
+          rowMenu([['Duplicate group', () => duplicateGroup(i)], ['Delete group …', async () => {
             if (!await ask(`Delete group @${g.name || '(new)'}? Saving removes it from groups.json.`, 'Delete', 'danger')) return;
             groups.splice(i, 1); setDirty(); draw();
           }, 'danger']])),
@@ -1056,6 +1056,23 @@ pages.groups = async () => {
     }));
   };
   function newGroup() { groups.push({ name: '', members: [] }); setDirty(); draw(); list.lastChild?.querySelector('input')?.focus(); }
+  // copy of group i right after it, named "<name>-copy" (-copy2, -copy3 ... if taken; max. 64 characters);
+  // the name field gets the focus with the text selected, so typing the new name replaces it
+  function duplicateGroup(i) {
+    const src = groups[i];
+    const taken = n => groups.some(g => g.name.toLowerCase() === n.toLowerCase());
+    let name = '';
+    for (let k = 1; ; k++) {
+      const suffix = '-copy' + (k > 1 ? k : '');
+      name = (src.name || 'group').slice(0, 64 - suffix.length) + suffix;
+      if (!taken(name)) break;
+    }
+    groups.splice(i + 1, 0, { name, members: [...src.members] });
+    setDirty(); draw();
+    const input = list.children[i + 1]?.querySelector('input.gname');
+    if (input) { input.scrollIntoView({ block: 'nearest' }); input.focus(); input.select(); }
+    toast(`Copy @${name} added – rename it and save`);
+  }
 
   render(pageHead('Groups', ['Senders address a group as @name. Members: UPNs (user@domain), patterns with * (match the UPNs of approved clients, e.g. *@hego.de) or other groups (@name). ',
       'Saved to groups.json; changes apply immediately.'],
