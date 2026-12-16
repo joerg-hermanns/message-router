@@ -1177,6 +1177,103 @@ pages.admins = async () => {
 
 // ------------------------------------------------------------------------------------------------ settings
 /**
+ * Reference of the server.json parameters for the help beside the editor on Settings → server.json.
+ * Keep it in step with ServerConfig.Load (ServerConfigHelpTests checks that every key read there is listed here).
+ * key: path in the file ("web.port"); def: default; range: allowed values; applies: 'restart' or the page that also
+ * changes it at once.
+ */
+const SERVER_JSON_HELP = [
+  { group: 'Network', key: 'listen', def: '"::"', range: 'an IP address of this server',
+    desc: 'Address the UDP socket listens on. "::" = all IPv4 and IPv6 addresses, "0.0.0.0" = IPv4 only, or one address of this server.' },
+  { group: 'Network', key: 'port', def: '47800', range: '1 – 65535',
+    desc: 'UDP port the clients and senders use. Clients find the server by DNS (SRV record or the name "messagerouter") or by their own setting – change it there too.' },
+  { group: 'Network', key: 'firewall', def: 'true', range: 'true / false',
+    desc: 'Keep the Windows firewall rules for the UDP port and the web admin port in sync. false: the rules are managed elsewhere (e.g. by GPO).' },
+  { group: 'Clients and delivery', key: 'heartbeatSeconds', def: '25', range: '5 – 300 (clamped)',
+    desc: 'Clients report every N seconds. The report also keeps the firewall state open for the server\'s answers, so do not go far above 30 behind NAT.' },
+  { group: 'Clients and delivery', key: 'offlineAfterSeconds', def: '0', range: '0 = 3 × heartbeat + 15 s',
+    desc: 'A client without report for this long counts as offline (Clients online, delivery to other clients of the user).' },
+  { group: 'Clients and delivery', key: 'offlineQueueHours', def: '24', range: '≥ 0',
+    desc: 'Messages for users who are offline are kept this long and delivered when they come online. 0 = only users online now (the message expires after about 2 minutes).' },
+  { group: 'Clients and delivery', key: 'confirmTimeoutHours', def: '8', range: '0 – 720',
+    desc: 'Messages shown until confirmed (display time 0): a recipient who has not confirmed this many hours after receiving counts as "timeout" in the delivery state. A later confirmation still counts. 0 = wait until the message expires.' },
+  { group: 'Clients and delivery', key: 'inactiveClientDays', def: '90', range: '0 – 3650; 0 = never', applies: 'Settings → Inactive clients',
+    desc: 'Clients that have not contacted the server for this many days are deleted (checked every hour). A deleted client registers again and needs a new approval. Senders are never deleted.' },
+  { group: 'Clients and delivery', key: 'autoApprove', def: '[]', range: 'list of UPN patterns (* and ?)',
+    desc: 'Clients whose user matches one of these patterns are approved without an administrator, e.g. ["*@example.domain"]. Empty: every client needs an approval. Never applies to senders (mrsend).' },
+  { group: 'Client update', key: 'clientUpdateFolder', def: '""', range: 'folder; environment variables allowed',
+    desc: 'Folder with the signed MessageRouter.exe and MessageRouter.exe.sig for the client update. Empty = the folder "update" in the data folder; a relative path is relative to the data folder.' },
+  { group: 'Client update', key: 'clientUpdateSpreadMinutes', def: '1', range: '0 – 1440',
+    desc: 'Clients download a new version at a random time within this many minutes, so not all of them load it at once. A failed download is retried later and later.' },
+  { group: 'History and limits', key: 'historyDays', def: '365', range: '≥ 1',
+    desc: 'Messages older than this many days are deleted from the history (with their delivery states).' },
+  { group: 'History and limits', key: 'maxTextLength', def: '8000', range: '100 – 30000',
+    desc: 'Longest accepted message text in characters. Longer messages are refused with an error to the sender.' },
+  { group: 'Logging', key: 'logging.level', def: '"INFO"', range: 'DEBUG, INFO, WARNING, ERROR',
+    desc: 'Lowest level written to server.log. DEBUG writes every packet and is meant for troubleshooting only.' },
+  { group: 'Logging', key: 'logging.maxSizeMb', def: '5', range: '≥ 0',
+    desc: 'server.log is rotated when it reaches this size (MB).' },
+  { group: 'Logging', key: 'logging.keep', def: '5', range: '≥ 0',
+    desc: 'Number of rotated log files kept (server.log.1 … server.log.N).' },
+  { group: 'Web admin', key: 'web.port', def: '47843', range: '0 – 65535; 0 = off',
+    desc: 'HTTPS port of this web admin. After "Save and restart" with a new port the page shows the new address. 0 switches the web admin off – it can only be switched on again in the file on the server.' },
+  { group: 'Web admin', key: 'web.listen', def: '"::"', range: 'an IP address of this server',
+    desc: 'Address the web admin listens on. "::" = all addresses.' },
+  { group: 'Web admin', key: 'web.certificate', def: '""', range: 'certificate thumbprint',
+    desc: 'Thumbprint of a certificate with private key in LocalMachine\\My (e.g. from your CA). Empty = a self-signed certificate that is created and renewed automatically.' },
+  { group: 'Web admin', key: 'web.names', def: '[]', range: 'list of DNS names',
+    desc: 'Extra DNS names for the self-signed certificate, e.g. ["messagerouter.example.domain"]. The computer name and its DNS names are always included.' },
+  { group: 'Web admin', key: 'web.admins', def: '["BUILTIN\\\\Administrators"]', range: 'accounts, groups or SIDs', applies: 'Admins page',
+    desc: 'Windows accounts and groups that may use the web admin. A user may log on when the account or one of its groups (also nested) is listed. Saving is refused if it would lock you out.' },
+];
+
+/**
+ * Help beside the server.json editor: every parameter with default, range and explanation, a filter, and a click
+ * that selects the parameter in the editor.
+ * @param {HTMLTextAreaElement} text the editor
+ */
+function configHelp(text) {
+  const q = h('input', { type: 'search', placeholder: 'Filter parameters …', 'aria-label': 'Filter parameters' });
+  const list = h('div', { class: 'cfg-help-list' });
+  // selects "key" in the editor: a nested key ("web.port") is searched after its parent object
+  const jump = key => {
+    const parts = key.split('.');
+    let at = 0;
+    for (const p of parts) {
+      const i = text.value.indexOf(`"${p}"`, at);
+      if (i < 0) { toast(`"${key}" is not in the file – the default applies. Add it to change it.`, true); return; }
+      at = i + 1;
+    }
+    const start = at - 1, end = start + parts[parts.length - 1].length + 2;
+    text.focus();
+    text.setSelectionRange(start, end);
+    // scroll the selection into the middle of the editor
+    const line = text.value.slice(0, start).split('\n').length - 1;
+    const lh = parseFloat(getComputedStyle(text).lineHeight) || 18;
+    text.scrollTop = Math.max(0, line * lh - text.clientHeight / 2);
+  };
+  const fill = () => {
+    const f = q.value.trim().toLowerCase();
+    const items = SERVER_JSON_HELP.filter(x => !f || [x.key, x.desc, x.group, x.range].join(' ').toLowerCase().includes(f));
+    const groups = [...new Set(items.map(x => x.group))];
+    list.replaceChildren(...(items.length ? groups.map(g => h('div', { class: 'cfg-group' }, h('div', { class: 'cfg-group-title' }, g),
+      items.filter(x => x.group === g).map(x => h('div', { class: 'cfg-item' },
+        h('div', { class: 'cfg-head' },
+          h('button', { type: 'button', class: 'cfg-key', title: 'Show in the editor', onclick: () => jump(x.key) }, x.key),
+          x.applies ? h('span', { class: 'st approved', title: 'Changed there, it applies at once' }, 'also: ' + x.applies) : h('span', { class: 'st offline' }, 'restart')),
+        h('div', { class: 'cfg-desc' }, x.desc),
+        h('div', { class: 'cfg-meta' }, h('span', {}, 'default ', h('code', {}, x.def)), h('span', {}, x.range))))))
+      : [h('div', { class: 'empty' }, 'No parameter matches.')]));
+  };
+  q.addEventListener('input', fill);
+  fill();
+  return h('aside', { class: 'cfg-help' },
+    h('div', { class: 'cfg-help-head' }, h('b', {}, 'Parameters'), h('span', { class: 'muted small' }, 'click a name to find it in the file')),
+    q, list,
+    h('div', { class: 'hint' }, 'Missing parameters use their default. "restart": applies after "Save and restart". ',
+      'Also in the data folder, edited on their own pages: groups.json (Groups), client-send.json (Client sending), access.txt (Access list).'));
+}
+/**
  * Settings: several independent panels, each with its own Save - inactive clients, support mail account,
  * daily report (reportPanel), client update status, alarm sound, and server.json as text with
  * "Save" / "Save and restart". Only the server.json editor sets the leave guard.
@@ -1335,7 +1432,7 @@ pages.settings = async () => {
     ['config', 'server.json', [
       h('p', { class: 'lead' }, 'JSON with comments. Most settings need a restart of the server; "Save and restart" does that in a few seconds without stopping the service. ',
         'Groups and the access list apply immediately and are edited on their own pages. A copy of the previous file is kept as server.json.bak.'),
-      text,
+      h('div', { class: 'cfg-wrap' }, text, configHelp(text)),
       actions(
         h('button', { onclick: saveCfg(false) }, 'Save'),
         h('button', { class: 'primary', onclick: saveCfg(true) }, 'Save and restart'),

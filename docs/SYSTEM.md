@@ -1150,6 +1150,9 @@ This section only adds what the code enforces.
 `service restart`). Exceptions that apply at once: `groups.json`, `client-send.json`, `access.txt`, `report.json`,
 `web.admins` and `inactiveClientDays` when changed through the web admin.
 
+The web admin (Settings → server.json) explains every key beside the editor (`SERVER_JSON_HELP` in `Web/app.js`);
+`ServerConfigHelpTests` fails when a key read by `ServerConfig.Load` is missing there - add new keys to both.
+
 | Key | Default | Enforced range / rule |
 |---|---|---|
 | `listen` | `::` | must be an IP address |

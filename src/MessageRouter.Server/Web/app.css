@@ -475,3 +475,23 @@ td.deliv-cell { width: 200px; min-width: 170px; }
 .stack.thin { height: 6px; margin: 5px 0 3px; }
 td.sent-cell { text-align: right; }
 .msg-table th:last-child { text-align: right; }
+
+/* ---- server.json: parameter help beside the editor (configHelp() in app.js) ---- */
+.cfg-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (min-width: 1280px) { .cfg-wrap { grid-template-columns: minmax(0, 1fr) 360px; } .cfg-help { position: sticky; top: 72px; } }
+.cfg-wrap textarea.code { min-height: 560px; }
+.cfg-help { border: 1px solid var(--line); border-radius: 10px; background: var(--soft); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cfg-help-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.cfg-help input[type=search] { width: 100%; }
+.cfg-help-list { max-height: 520px; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
+.cfg-group-title { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.cfg-item { padding: 8px 0; border-top: 1px solid var(--line); }
+.cfg-group .cfg-item:first-of-type { border-top: 0; }
+.cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cfg-head .st { font-size: 10.5px; white-space: nowrap; }
+button.cfg-key { all: unset; cursor: pointer; font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--primary); overflow-wrap: anywhere; }
+button.cfg-key:hover { text-decoration: underline; }
+button.cfg-key:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 3px; }
+.cfg-desc { font-size: 13px; margin-top: 3px; line-height: 1.45; }
+.cfg-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.cfg-meta code { font-family: var(--mono); color: var(--text); }
