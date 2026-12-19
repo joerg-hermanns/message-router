@@ -1453,6 +1453,7 @@ pages.settings = async () => {
   // mail account for "Send logfile to support" in the client's About window
   const sm = await api('GET', '/settings/supportmail');
   const rp = await api('GET', '/settings/report');
+  const mon = await api('GET', '/monitoring');
   const defPort = { starttls: 587, ssl: 465, none: 25 };
   const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com' });
   const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port });
@@ -1511,6 +1512,7 @@ pages.settings = async () => {
       h('div', { class: 'hint' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
       mResult]],
     ['report', 'Daily report', reportPanel(rp)],
+    ['monitoring', 'Monitoring (PRTG)', monitoringPanel(mon)],
     ['update', 'Client update', [
       upd.version
         ? kv([['Offered version', h('b', {}, upd.version)], ['Size', `${(upd.size / 1048576).toFixed(1)} MB`],
@@ -1593,6 +1595,57 @@ function reportPanel(rp) {
       field('Recipient(s)', to, 'several: separated by commas; empty = the support mail recipients', 'span2')),
     h('div', { class: 'form-actions' }, save, h('span', { class: 'grow' }), hours, preview, send),
     state, out);
+}
+
+/**
+ * Monitoring (PRTG): the sensor URL with the token, create / renew / switch off the token, and the current values
+ * of all channels as PRTG would show them.
+ * @param {object} mon GET /api/monitoring: { token, accessActive, cacheSeconds, health, channels: [{ name, value, unit, warn, error }] }
+ * @returns {HTMLElement} the panel for the Settings page
+ */
+function monitoringPanel(mon) {
+  const base = `${location.protocol}//${location.host}`;
+  const url = mon.token ? `${base}/monitoring/prtg?token=${mon.token}` : '';
+  const copy = text => h('button', { class: 'small', onclick: e => guarded(async () => {
+    await navigator.clipboard.writeText(text); toast('Copied');
+  }, e.target) }, 'Copy');
+  const tokenBtn = h('button', { class: mon.token ? '' : 'primary', onclick: e => guarded(async () => {
+    if (mon.token && !await ask('Create a new token? The current URL stops working – update it in PRTG.', 'New token')) return;
+    await api('POST', '/monitoring/token'); toast('Token created – monitoring is on'); route();
+  }, e.target) }, mon.token ? 'New token' : 'Create token');
+  const offBtn = mon.token ? h('button', { class: 'danger', onclick: e => guarded(async () => {
+    if (!await ask('Switch monitoring off? PRTG sensors using the URL fail from now on.', 'Switch off', 'danger')) return;
+    await api('DELETE', '/monitoring/token'); toast('Monitoring switched off'); route();
+  }, e.target) }, 'Switch off') : null;
+
+  // values as PRTG shows them: seconds as duration, percent, custom units after the number
+  const dur = s => s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
+  const show = c => c.name === 'Health' ? `${c.value} – ${['OK', 'warning', 'error'][c.value] || '?'}` : c.unit === 'TimeSeconds' ? dur(c.value) : c.unit === 'Percent' ? `${c.value} %` : c.unit === 'Count' ? String(c.value) : `${c.value} ${c.unit}`;
+  const hs = mon.health;
+  const values = h('div', {},
+    h('div', { class: 'notice ' + (hs.status === 'error' ? 'bad' : hs.status === 'warning' ? 'warn' : 'ok') }, hs.text),
+    table(['Channel', 'Value', ''], mon.channels.map(c => h('tr', {},
+      h('td', {}, c.name), h('td', { class: 'num-cell' }, show(c)),
+      h('td', {}, c.error ? st('rejected', 'error') : c.warn ? st('pending', 'warning') : null)))));
+
+  return h('div', {},
+    h('p', { class: 'lead' }, 'The server delivers its state and current figures in the PRTG format: channel Health (0 = OK, 1 = warning, 2 = error – with limits, so the sensor turns yellow / red by itself), ',
+      'clients and users online, silenced and outdated clients, registrations waiting, messages, recipients, delivery rate and time to confirm in the last 24 hours, ',
+      'messages waiting for delivery, errors and warnings in server.log, configuration problems, database size … The sensor message says what is wrong.'),
+    h('h3', {}, '1 · PRTG fetches the data ', h('span', { class: 'muted small' }, '(sensor “HTTP Data Advanced”)')),
+    mon.token
+      ? h('div', {},
+          field('URL for the sensor', h('div', { class: 'url-row' }, h('code', { class: 'mono url' }, url), copy(url))),
+          h('p', { class: 'hint' }, 'Also: ', h('code', {}, '&format=xml'), ' for XML, ', h('code', {}, base + '/monitoring/health?token=…'),
+            ' for plain JSON (status ok / warning / error, HTTP 503 on error – e.g. for Uptime Kuma). The token can also be sent as header ',
+            h('code', {}, 'X-MessageRouter-Token'), '. The figures are collected at most every ', String(mon.cacheSeconds), ' seconds; a poll interval of 60 seconds or more is enough.'),
+          mon.accessActive ? h('div', { class: 'notice warn' }, 'The access list is on: add the address of the PRTG probe under ', h('a', { href: '#access' }, 'Access list'), ', otherwise it gets “Access denied”.') : null)
+      : h('div', { class: 'notice info' }, 'Switched off – create a token to switch it on. Without a token the monitoring URLs answer “403”.'),
+    h('div', { class: 'form-actions' }, tokenBtn, h('span', { class: 'grow' }), offBtn),
+    h('h3', {}, 'Current values ', h('span', { class: 'muted small' }, '(collected now)')),
+    values,
+    h('p', { class: 'hint' }, 'Error: the figures cannot be collected. Warning: errors in server.log in the last 24 hours, registrations waiting for approval, ',
+      'groups.json / client-send.json / client update cannot be loaded. PRTG takes the channel limits over when it creates a channel; change them in PRTG afterwards if needed.'));
 }
 
 // ------------------------------------------------------------------------------------------------ log

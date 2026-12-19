@@ -31,6 +31,8 @@ using MessageRouter.Shared;
 //   2. Windows authentication (Negotiate: Kerberos or NTLM) via UseAuthentication.
 //   3. Login (middleware): the authenticated Windows identity must be, or be a member of, one of the
 //      accounts / groups in server.json "web.admins".
+//   Exception: /monitoring/prtg and /monitoring/health (Monitoring.cs) skip 2 and 3 - a monitor has no Windows
+//      account - and check the monitoring token instead. The access list (1) still applies.
 //   4. Audit: every changing API call writes "Web admin USER (IP): what" to server.log (the daily report
 //      reads these lines back, see Report.cs).
 // The UI itself uses only textContent (no innerHTML) and no inline script, so the strict CSP holds.
@@ -54,6 +56,10 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     private readonly ILog _log;
     /// <summary>access.txt, watched for changes; decides which remote addresses may connect at all.</summary>
     private readonly AccessList _access;
+    /// <summary>Monitoring token and figures for /monitoring/prtg and /monitoring/health.</summary>
+    private readonly Monitoring _mon;
+    /// <summary>Remote address -&gt; time of the last "wrong monitoring token" log line (at most every 10 minutes).</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _badTokenLogged = new();
     private WebApplication? _app;
     private X509Certificate2? _cert;
     /// <summary>Remote address -&gt; time of the last "refused" log line, so a refused host is logged at most every 10 minutes.</summary>
@@ -88,6 +94,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         if (!File.Exists(_cfg.AccessFile)) File.WriteAllText(_cfg.AccessFile, AccessList.DefaultText);
         _access = new AccessList(_cfg.AccessFile, _log);
         _admins = _cfg.WebAdmins;
+        _mon = new Monitoring(host);
     }
 
     /// <summary>
@@ -122,6 +129,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         app.UseAuthentication();
         app.Use(Login);
         MapStatic(app);
+        MapMonitoring(app);
         MapApi(app);
         await app.StartAsync().ConfigureAwait(false);
         _app = app;
@@ -202,6 +210,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     /// </remarks>
     private async Task Login(HttpContext ctx, Func<Task> next)
     {
+        // monitoring: no Windows logon, the endpoints check the monitoring token themselves (MapMonitoring)
+        if (ctx.Request.Path.StartsWithSegments("/monitoring")) { await next(); return; }
         if (ctx.User.Identity is not { IsAuthenticated: true })
         {
             await ctx.ChallengeAsync(NegotiateDefaults.AuthenticationScheme);
@@ -360,6 +370,56 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     }
     /// <summary>Error response <c>{ error }</c>; app.js shows the text in a toast or notice.</summary>
     private static IResult Bad(string error, int status = 400) => Results.Json(new { error }, Json, statusCode: status);
+
+    /// <summary>
+    /// Maps /monitoring/prtg and /monitoring/health (no Windows logon - see Login - but the monitoring token, as query
+    /// parameter "token" or header X-MessageRouter-Token). Without a token set, or with a wrong one: 403.
+    /// </summary>
+    private void MapMonitoring(WebApplication app)
+    {
+        bool TokenOk(HttpContext ctx)
+        {
+            var given = ctx.Request.Query["token"].ToString();
+            if (given.Length == 0) given = ctx.Request.Headers["X-MessageRouter-Token"].ToString();
+            if (_mon.Check(given)) return true;
+            // throttled like the access list refusals; the given token is not logged
+            var key = Remote(ctx)?.ToString() ?? "?";
+            var now = DateTime.UtcNow;
+            if (!_badTokenLogged.TryGetValue(key, out var last) || now - last > TimeSpan.FromMinutes(10))
+            {
+                _badTokenLogged[key] = now;
+                _log.Warn(_mon.Token.Length == 0
+                    ? $"Monitoring: request from {key} refused - monitoring is off (no token set in the web admin)"
+                    : $"Monitoring: request from {key} refused - token missing or wrong");
+            }
+            return false;
+        }
+
+        // GET /monitoring/prtg?token=...[&format=xml] - PRTG sensor "HTTP Data Advanced"
+        app.MapGet("/monitoring/prtg", (HttpContext ctx) =>
+        {
+            bool xml = ctx.Request.Query["format"] == "xml";
+            if (!TokenOk(ctx))
+            {
+                const string msg = "Message Router: monitoring token missing or wrong";
+                return xml
+                    ? Results.Text($"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<prtg>\n  <error>1</error>\n  <text>{msg}</text>\n</prtg>\n", "application/xml", Encoding.UTF8, 403)
+                    : Results.Text(Monitoring.PrtgError(msg), "application/json", Encoding.UTF8, 403);
+            }
+            var m = _mon.Collect();
+            return xml ? Results.Text(Monitoring.PrtgXml(m), "application/xml", Encoding.UTF8)
+                       : Results.Text(Monitoring.PrtgJson(m), "application/json", Encoding.UTF8);
+        });
+
+        // GET /monitoring/health?token=... - plain JSON { status: ok|warning|error, problems, warnings, text, figures ... };
+        // HTTP 503 on error, so simple monitors (Uptime Kuma ...) need no JSON parsing
+        app.MapGet("/monitoring/health", (HttpContext ctx) =>
+        {
+            if (!TokenOk(ctx)) return Bad("monitoring token missing or wrong", 403);
+            var m = _mon.Collect();
+            return Results.Json(Monitoring.HealthJson(m), Json, statusCode: m.Health == Metrics.Error ? 503 : 200);
+        });
+    }
 
     /// <summary>
     /// Maps the JSON API under /api. All endpoints are behind Gate and Login (see the file header); request bodies
@@ -608,6 +668,43 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             if (!res.Ok) return Bad(res.Error ?? "error");
             Audit(ctx, $"sent message {res.MsgId} to {string.Join(", ", to)}");
             return Ok(new { ok = true, id = res.MsgId, recipients = res.Recipients, unknown = res.UnknownUsers, online = res.OnlineClients });
+        });
+
+        // -------------------------------------------------------------------------- monitoring (PRTG)
+        // GET /api/monitoring - token and the current figures (collected now, not cached) with the PRTG channels.
+        // Response: { token: "" = off, accessActive, cacheSeconds, health: HealthJson, channels: [ { name, value, unit, warn, error } ] }
+        api.MapGet("/monitoring", () =>
+        {
+            var m = _mon.Collect(useCache: false);
+            return Ok(new
+            {
+                token = _mon.Token, accessActive = _access.Active, cacheSeconds = Monitoring.CacheSeconds,
+                health = Monitoring.HealthJson(m),
+                channels = Monitoring.Channels(m).Select(c => new
+                {
+                    name = c.Name, value = c.Value,
+                    unit = c.Extra.FirstOrDefault(x => x.Key == "customunit").Value as string ?? c.Unit,
+                    // the value is beyond the channel's limit (what PRTG would show yellow / red)
+                    warn = c.Extra.Any(x => x.Key == "limitmaxwarning") && c.Value > Convert.ToDouble(c.Extra.First(x => x.Key == "limitmaxwarning").Value, System.Globalization.CultureInfo.InvariantCulture),
+                    error = c.Extra.Any(x => x.Key == "limitmaxerror") && c.Value > Convert.ToDouble(c.Extra.First(x => x.Key == "limitmaxerror").Value, System.Globalization.CultureInfo.InvariantCulture),
+                }),
+            });
+        });
+
+        // POST /api/monitoring/token - create a new token (the old URL stops working). Response: { token }.
+        api.MapPost("/monitoring/token", (HttpContext ctx) =>
+        {
+            var t = _mon.NewToken();
+            Audit(ctx, "created a new monitoring token (PRTG)");
+            return Ok(new { token = t });
+        });
+
+        // DELETE /api/monitoring/token - switch monitoring off: /monitoring/... answers 403. Response: { ok: true }.
+        api.MapDelete("/monitoring/token", (HttpContext ctx) =>
+        {
+            _mon.SwitchOff();
+            Audit(ctx, "switched monitoring (PRTG) off");
+            return Ok(new { ok = true });
         });
 
         // -------------------------------------------------------------------------- groups

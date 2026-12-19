@@ -914,6 +914,11 @@ The SHA-256 thumbprint is logged at start and shown in the UI.
    built-in Administrators group map to `S-1-5-32-544`. Resolved SIDs are cached; an entry that cannot be resolved
    (e.g. domain controller unreachable) is tried again after 5 minutes. Refused: HTTP 403 with an explanation.
 
+**Exception – monitoring** (`Monitoring.cs`): `GET /monitoring/prtg` and `GET /monitoring/health` skip 4 and 5 (a
+monitor such as PRTG has no Windows account). Instead they need the monitoring token as query parameter `token` or
+header `X-MessageRouter-Token`, compared in constant time. The access list (1) applies as for every request. No token
+set = monitoring off: both answer 403. Refusals are logged at most every 10 min per address, without the token.
+
 ### 8.3 API
 
 All endpoints are under `/api`, JSON with camelCase names; errors are `{"error": "..."}` with status 400 (or 404,
@@ -948,6 +953,17 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 | `GET /sound`, `GET /sound/file`, `PUT /sound`, `DELETE /sound` | alarm sound info / file / upload (header `X-File-Name`, `.wav` or `.mp3`) / remove |
 | `GET /access`, `PUT /access` | access list with resolved addresses / save (refused with 409 if it would lock out the caller's address) |
 | `GET /log?lines=` | last 10 to 5000 (default 300) lines of `server.log` |
+| `GET /monitoring` | monitoring token (`""` = off), access list active, and the figures collected now with every PRTG channel (`warn` / `error` = beyond its limit) |
+| `POST /monitoring/token`, `DELETE /monitoring/token` | create a new token (the old one stops working) / switch monitoring off (audited, token not logged) |
+
+Outside `/api`, without Windows logon (see 8.2): `GET /monitoring/prtg?token=…[&format=xml]` – PRTG *HTTP Data
+Advanced* format `{"prtg":{"result":[{channel, value, unit, …limits}],"text":"…"}}` or its XML form, error
+`{"prtg":{"error":1,"text":"…"}}` with 403; `GET /monitoring/health?token=…` – `{status: ok|warning|error, problems,
+warnings, text, …figures}`, 503 on error. Figures (`Monitoring.Collect`) come from the database (sessions online,
+silenced via `RouterServer.SilenceOf`, outdated against the offered update, registrations, messages and recipient
+states of the last 24 h, offline queue), from `server.log` of the last 24 h (`LogStats`: errors, warnings, refused
+sends) and from the load errors of `groups.json`, `client-send.json` and the client update; cached 25 s. Health:
+error = collecting failed; warning = errors logged, registrations waiting or configuration problems.
 
 ### 8.4 Audit log
 
@@ -1021,6 +1037,7 @@ Administrators and SYSTEM (inheritance removed) when run as administrator.
 | `update\MessageRouter.exe` + `.sig` | `client-update set`, `install-server.ps1`, admin | client update (folder configurable: `clientUpdateFolder`) |
 | `web-cert.bin` | web admin | self-signed certificate (PFX, DPAPI machine) |
 | `support-mail.dat` | web admin | support mail account, DPAPI machine |
+| `monitoring.dat` | web admin | monitoring token, DPAPI machine (entropy `MessageRouter monitoring token v1`) |
 | `report.json` | web admin, report service | daily report settings and state |
 | `firewall.txt` | firewall sync | names of the firewall rules created (`Message Router (UDP <port>)`, `Message Router web admin (TCP <port>)`) |
 

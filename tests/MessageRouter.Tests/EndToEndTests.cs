@@ -132,6 +132,70 @@ public sealed class EndToEndTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Monitoring_token_and_prtg_figures()
+    {
+        // one approved client online, silenced
+        using var key = KeyPair.Create();
+        using var client = new ServerLink(key, Opts());
+        await client.ConnectAsync();
+        var instance = Protocol.NewId();
+        await client.RequestAsync<StatusMsg>(new RegisterMsg
+        {
+            Kind = Kinds.Client, Identity = "anna@hego.intra", Machine = "PC1", InstanceId = instance, Port = client.LocalPort, Addresses = ["127.0.0.1"],
+        }, includeKey: true);
+        _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+        await client.RequestAsync<StatusMsg>(new HeartbeatMsg
+        {
+            InstanceId = instance, Port = client.LocalPort, Addresses = ["127.0.0.1"], SilencedUntil = Protocol.Now + 3_600_000,
+        });
+
+        var host = new ServerHost { Config = _cfg, Log = new FileLog(_cfg.LogFile, LogLevel.Debug), Key = _serverKey, Db = _db, Server = _server, DataDir = _dir.FullName };
+        var mon = new Monitoring(host);
+        // off until a token is created
+        Assert.Equal("", mon.Token);
+        Assert.False(mon.Check(""));
+        Assert.False(mon.Check("anything"));
+        var token = mon.NewToken();
+        Assert.Equal(32, token.Length);
+        Assert.True(mon.Check(token));
+        Assert.False(mon.Check(token + "x"));
+        Assert.False(mon.Check(token.ToUpperInvariant() == token ? token.ToLowerInvariant() : token.ToUpperInvariant()));
+        // stored encrypted, read again by a new instance (server restart)
+        Assert.DoesNotContain(token, File.ReadAllText(Path.Combine(_dir.FullName, Monitoring.FileName)));
+        Assert.True(new Monitoring(host).Check(token));
+
+        var m = mon.Collect(useCache: false);
+        Assert.Equal(1, m.ClientsOnline);
+        Assert.Equal(1, m.UsersOnline);
+        Assert.Equal(1, m.ClientsSilenced);
+        Assert.Equal(1, m.ApprovedClients);
+        Assert.Equal(1, m.Groups);
+        Assert.Equal(100, m.DeliveryRate24h);
+        Assert.Empty(m.Problems);
+        Assert.NotEqual(Metrics.Error, m.Health);
+        Assert.StartsWith(m.Health == Metrics.Ok ? "OK - 1 client(s) online" : "Warning: ", m.Text);
+        Assert.True(m.Text.All(c => c < 128), "sensor message must be ASCII");
+
+        // PRTG JSON: Health first with its limits, every channel with a value
+        var json = System.Text.Json.Nodes.JsonNode.Parse(Monitoring.PrtgJson(m))!["prtg"]!;
+        var result = json["result"]!.AsArray();
+        Assert.Equal("Health", (string)result[0]!["channel"]!);
+        Assert.Equal(1, (int)result[0]!["limitmaxerror"]!);
+        Assert.Equal(1, (int)result.Single(c => (string)c!["channel"]! == "Clients silenced")!["value"]!);
+        Assert.Equal(1, (int)result.Single(c => (string)c!["channel"]! == "Delivery rate 24h")!["float"]!);
+        Assert.Equal(m.Text, (string)json["text"]!);
+        // the same as XML, well-formed
+        var xml = System.Xml.Linq.XDocument.Parse(Monitoring.PrtgXml(m));
+        Assert.Equal(result.Count, xml.Root!.Elements("result").Count());
+        Assert.Equal("0=OK 1=Warn 2=Err", xml.Root.Elements("result").First().Element("CustomUnit")!.Value);
+        Assert.Contains("\"error\":1", Monitoring.PrtgError("x"));
+
+        mon.SwitchOff();
+        Assert.False(mon.Check(token));
+        Assert.False(File.Exists(Path.Combine(_dir.FullName, Monitoring.FileName)));
+    }
+
+    [Fact]
     public async Task Client_reports_silence_and_the_admin_can_end_it()
     {
         using var key = KeyPair.Create();

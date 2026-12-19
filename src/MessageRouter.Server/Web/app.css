@@ -383,6 +383,11 @@ input.gname:hover { border-color: var(--line); }
 input.gdesc { margin: -6px 0 0 38px; width: calc(100% - 38px); font-size: 13px; color: var(--muted); border-color: transparent; background: transparent; padding: 4px 8px; }
 input.gdesc:hover { border-color: var(--line); }
 input.gdesc:focus { color: inherit; }
+
+/* ---- monitoring (Settings → Monitoring) ---- */
+.url-row { display: flex; gap: 8px; align-items: center; }
+.url-row code.url { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
+td.num-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gcard .add-row { margin-top: 0; }
 .gfoot { margin: 0 -16px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--soft); border-radius: 0 0 var(--radius) var(--radius); font-size: 12.5px; }
 details.gfoot summary { cursor: pointer; color: var(--muted); }

@@ -22,7 +22,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Daily report](#daily-report) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 How it works inside – architecture, trust model, the UDP protocol byte by byte, delivery engine, storage and
@@ -137,6 +137,7 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
 | `C:\ProgramData\MessageRouter\report.json` | daily report: on/off, time, recipients, when the last one was sent |
 | `C:\ProgramData\MessageRouter\support-mail.dat` | mail account for *Send logfile to support* (DPAPI, machine) |
+| `C:\ProgramData\MessageRouter\monitoring.dat` | token for [monitoring with PRTG](#monitoring-with-prtg) (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\firewall.txt` | names of the firewall rules the server created (to remove them after a port change) |
 | `C:\ProgramData\MessageRouter\server.log` | log (rotating) |
@@ -194,7 +195,7 @@ with *Discard* and *Save changes* as soon as something changed.
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
 | Access list | the computers that may use the web admin (see below) |
 | Admins | the Windows accounts and groups that may use the web admin: AD search, shows what each entry resolves to and whether it includes you, adds your own groups with one click; applies without a restart |
-| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support); [daily report](#daily-report) |
+| Settings | days after which inactive clients are deleted; edit `server.json` (*Save and restart* restarts the server inside the service in a few seconds); alarm sound; mail account for [Send logfile to support](#send-logfile-to-support); [daily report](#daily-report); [monitoring with PRTG](#monitoring-with-prtg) |
 | Log | the end of `server.log`, filtered by level (all, warnings and errors, errors) and search text, optionally refreshing |
 
 **Who may use it – three checks:**
@@ -677,6 +678,49 @@ The mail has an HTML and a plain-text version; the subject says at once whether 
 once (to the recipients in the form, else the configured ones). A failed scheduled report is tried again every
 30 minutes and shown in the web admin. Logons, updates and web admin changes come from `server.log` – with
 the log level (`logging.level`) above `INFO` they are missing (the report says so), and only as far back as the kept log files reach.
+
+## Monitoring with PRTG
+
+Under *Settings → Monitoring (PRTG)*. The server delivers its state and figures in the PRTG format, fetched over
+the web admin port by the PRTG sensor **HTTP Data Advanced**:
+
+1. *Create token*, then copy the URL shown – `https://<server>:47843/monitoring/prtg?token=…` – into the sensor
+   (`&format=xml` for XML; the token can also be sent as header `X-MessageRouter-Token`). A poll interval of 60 s
+   or more is enough; the figures are collected at most every 25 s.
+2. **Access list:** these URLs need no Windows logon (PRTG has none), but the access list still applies – add the
+   address of the PRTG probe under *Access list*.
+3. *New token* makes the old URL stop working; *Switch off* removes the token, the URLs then answer 403. Requests
+   with a missing or wrong token are logged as a warning (at most every 10 minutes per address; the token itself is
+   never logged). The token is kept encrypted in `monitoring.dat` (DPAPI, machine).
+
+The page also shows the current value of every channel. Channels:
+
+| Channel | Meaning |
+|---|---|
+| **Health** | 0 = OK, 1 = warning, 2 = error – with limits, so the sensor turns yellow / red by itself |
+| Uptime | time since the server (re)started |
+| Clients online, Users online | client instances online now, distinct users |
+| Clients silenced | online clients in *Silence for …* (only CRITICAL messages are shown there) |
+| Clients outdated | online clients older than the offered update (they update themselves) |
+| Registrations waiting | waiting for approval (limit: warning above 0) |
+| Approved clients, Approved senders | registrations approved |
+| Messages 24h, Critical / High messages 24h | messages sent in the last 24 hours |
+| Recipients, Confirmed, Not delivered, Not confirmed 24h | recipients of these messages by state (not delivered = never reached a screen, not confirmed = timeout) |
+| Delivery rate 24h | share of the recipients whose message reached a screen (100 % without messages) |
+| Median time to confirm 24h | from sending to *OK* |
+| Waiting for delivery | recipients in the offline queue now (their client is not online) |
+| Errors logged 24h, Warnings logged 24h | ERROR / WARN lines in `server.log` (limit: warning above 0 errors) |
+| Client sends refused 24h | sends from tray clients without the right |
+| Configuration problems | `groups.json`, `client-send.json` or the client update cannot be loaded (limit: warning above 0) |
+| Groups, Database size | number of groups, size of the database in MB |
+
+- **Error:** the figures cannot be collected (database not readable …).
+- **Warning:** errors in `server.log` in the last 24 hours, registrations waiting for approval, configuration problems.
+
+The sensor message names what is wrong, e.g. `Warning: 2 registration(s) waiting for approval - Message Router 1.5.16 (SRV01)`.
+PRTG takes the channel limits over when it creates a channel; change them in PRTG afterwards if needed.
+For other tools there is `/monitoring/health?token=…` – plain JSON with `status` ok / warning / error, the reasons
+and all figures, HTTP 503 on error (e.g. Uptime Kuma).
 
 ## Client update
 

@@ -104,6 +104,8 @@ public sealed class RouterServer : IDisposable
     public SupportMailStore SupportMail { get; }
     /// <summary>Daily statistics mail (report.json).</summary>
     public ReportService Report { get; }
+    /// <summary>When this server instance was created (UTC) - also after a restart from the web admin; for the uptime in monitoring.</summary>
+    public DateTime StartedAt { get; } = DateTime.UtcNow;
 
     /// <summary>Creates the server and its file-backed stores; nothing is bound or started until <see cref="RunAsync"/>.</summary>
     /// <param name="cfg">Configuration from server.json.</param>
