@@ -957,7 +957,7 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 | `POST /monitoring/token`, `DELETE /monitoring/token` | create a new token (the old one stops working) / switch monitoring off (audited, token not logged) |
 
 Outside `/api`, without Windows logon (see 8.2): `GET /monitoring/prtg?token=…[&format=xml]` – PRTG *HTTP Data
-Advanced* format `{"prtg":{"result":[{channel, value, unit, …limits}],"text":"…"}}` or its XML form, error
+Advanced* format `{"prtg":{"result":[{channel, value, unit, …limits}],"text":"0|1|2"}}` (the message is only the status since 1.5.17) or its XML form, error
 `{"prtg":{"error":1,"text":"…"}}` with 403; `GET /monitoring/health?token=…` – `{status: ok|warning|error, problems,
 warnings, text, …figures}`, 503 on error. Figures (`Monitoring.Collect`) come from the database (sessions online,
 silenced via `RouterServer.SilenceOf`, outdated against the offered update, registrations, messages and recipient

@@ -183,11 +183,13 @@ public sealed class EndToEndTests : IAsyncLifetime
         Assert.Equal(1, (int)result[0]!["limitmaxerror"]!);
         Assert.Equal(1, (int)result.Single(c => (string)c!["channel"]! == "Clients silenced")!["value"]!);
         Assert.Equal(1, (int)result.Single(c => (string)c!["channel"]! == "Delivery rate 24h")!["float"]!);
-        Assert.Equal(m.Text, (string)json["text"]!);
+        // the sensor message is only the status digit
+        Assert.Equal(m.Health.ToString(), (string)json["text"]!);
         // the same as XML, well-formed
         var xml = System.Xml.Linq.XDocument.Parse(Monitoring.PrtgXml(m));
         Assert.Equal(result.Count, xml.Root!.Elements("result").Count());
         Assert.Equal("0=OK 1=Warn 2=Err", xml.Root.Elements("result").First().Element("CustomUnit")!.Value);
+        Assert.Equal(m.Health.ToString(), xml.Root.Element("text")!.Value);
         Assert.Contains("\"error\":1", Monitoring.PrtgError("x"));
 
         mon.SwitchOff();

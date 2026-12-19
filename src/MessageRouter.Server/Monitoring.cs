@@ -13,7 +13,8 @@ using MessageRouter.Shared;
 // encrypted (DPAPI, machine scope) in monitoring.dat in the data folder; no token = the endpoints are off.
 //
 // The channel "Health" is 0 = OK, 1 = warning, 2 = error, with limits, so the sensor turns yellow / red by itself
-// (PRTG takes the limits over when it creates a channel). The sensor message says what is wrong.
+// (PRTG takes the limits over when it creates a channel). The sensor message is only that status ("0", "1" or "2");
+// what is wrong is shown on the settings page and in /monitoring/health.
 
 namespace MessageRouter.Server;
 
@@ -71,7 +72,10 @@ public sealed class Metrics
     public int Groups { get; set; }
     public double DatabaseMb { get; set; }
 
-    /// <summary>The sensor message: state, then what is wrong or a short summary; plain ASCII, max. 2000 characters.</summary>
+    /// <summary>The PRTG sensor message: only the status, "0" = OK, "1" = warning, "2" = error (since 1.5.17).</summary>
+    public string SensorText => Health.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>State, then what is wrong or a short summary (web admin, /monitoring/health); plain ASCII, max. 2000 characters.</summary>
     public string Text
     {
         get
@@ -243,7 +247,7 @@ internal sealed class Monitoring
         return m;
     }
 
-    /// <summary>One line, at most 200 characters (for the sensor message).</summary>
+    /// <summary>One line, at most 200 characters (for the problem and warning texts).</summary>
     private static string Short(string s)
     {
         s = s.ReplaceLineEndings(" ");
@@ -304,7 +308,7 @@ internal sealed class Monitoring
             foreach (var (k, v) in c.Extra) o[k] = JsonValue.Create(v);
             result.Add(o);
         }
-        return new JsonObject { ["prtg"] = new JsonObject { ["result"] = result, ["text"] = m.Text } }.ToJsonString();
+        return new JsonObject { ["prtg"] = new JsonObject { ["result"] = result, ["text"] = m.SensorText } }.ToJsonString();
     }
 
     /// <summary>A PRTG error answer (sensor shows the text as error).</summary>
@@ -332,7 +336,7 @@ internal sealed class Monitoring
             foreach (var (k, v) in c.Extra) sb.Append($"    <{XmlNames[k]}>{SecurityElement.Escape(F(v))}</{XmlNames[k]}>\n");
             sb.Append("  </result>\n");
         }
-        sb.Append($"  <text>{SecurityElement.Escape(m.Text)}</text>\n</prtg>\n");
+        sb.Append($"  <text>{m.SensorText}</text>\n</prtg>\n");
         return sb.ToString();
     }
 

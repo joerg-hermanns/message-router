@@ -1631,7 +1631,7 @@ function monitoringPanel(mon) {
   return h('div', {},
     h('p', { class: 'lead' }, 'The server delivers its state and current figures in the PRTG format: channel Health (0 = OK, 1 = warning, 2 = error – with limits, so the sensor turns yellow / red by itself), ',
       'clients and users online, silenced and outdated clients, registrations waiting, messages, recipients, delivery rate and time to confirm in the last 24 hours, ',
-      'messages waiting for delivery, errors and warnings in server.log, configuration problems, database size … The sensor message says what is wrong.'),
+      'messages waiting for delivery, errors and warnings in server.log, configuration problems, database size … The sensor message is only the status (0, 1 or 2); what is wrong is shown below.'),
     h('h3', {}, '1 · PRTG fetches the data ', h('span', { class: 'muted small' }, '(sensor “HTTP Data Advanced”)')),
     mon.token
       ? h('div', {},

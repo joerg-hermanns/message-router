@@ -717,7 +717,8 @@ The page also shows the current value of every channel. Channels:
 - **Error:** the figures cannot be collected (database not readable …).
 - **Warning:** errors in `server.log` in the last 24 hours, registrations waiting for approval, configuration problems.
 
-The sensor message names what is wrong, e.g. `Warning: 2 registration(s) waiting for approval - Message Router 1.5.16 (SRV01)`.
+The sensor message is only the status, `0`, `1` or `2`. What is wrong is shown on the settings page (*Current values*) and in
+`/monitoring/health`, e.g. `Warning: 2 registration(s) waiting for approval - Message Router 1.5.17 (SRV01)`.
 PRTG takes the channel limits over when it creates a channel; change them in PRTG afterwards if needed.
 For other tools there is `/monitoring/health?token=…` – plain JSON with `status` ok / warning / error, the reasons
 and all figures, HTTP 503 on error (e.g. Uptime Kuma).
