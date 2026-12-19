@@ -726,16 +726,26 @@ public sealed class RouterServer : IDisposable
 
     /// <summary>
     /// The send rights of the client's user: the groups (with resolved members) it may send to. The client
-    /// asks only when the SendRights hash in the StatusMsg changed.
+    /// asks only when the SendRights hash in the StatusMsg changed. Clients since 1.5.17 ask page by page
+    /// (<see cref="RightsGetMsg.Offset"/>), so no answer is IP-fragmented; older clients get everything at once.
     /// </summary>
     private RightsMsg OnRightsGet(Ctx c)
     {
         var a = _rights.For(c.Reg.Identity, KnownUpnsCached());
+        if (((RightsGetMsg)c.Msg).Offset is not { } offset)
+            return new RightsMsg
+            {
+                CanSend = a.CanSend,
+                Hash = a.Hash,
+                Groups = a.Groups.Select(g => new RightsGroup { Name = g.Key, Members = g.Value }).ToList(),
+            };
+        var (groups, next) = SendRights.Page(a, offset, Protocol.RightsPageBytes);
         return new RightsMsg
         {
             CanSend = a.CanSend,
             Hash = a.Hash,
-            Groups = a.Groups.Select(g => new RightsGroup { Name = g.Key, Members = g.Value }).ToList(),
+            Groups = groups.Select(g => new RightsGroup { Name = g.Group, Members = g.Members }).ToList(),
+            Next = next,
         };
     }
 

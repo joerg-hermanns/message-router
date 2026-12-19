@@ -226,7 +226,10 @@ Kerberos. The approval decision is what binds a key to a user.
 | IPv4-mapped IPv6 | normalised to IPv4 for endpoints and logs | `Net.Normalize` |
 
 Packets larger than the path MTU are fragmented by IP. Chunked transfers (sound, update) use 768-byte chunks so that a
-chunk packet stays below a typical 1500-byte MTU (768 bytes become 1024 Base64 characters in JSON).
+chunk packet stays below a typical 1500-byte MTU (768 bytes become 1024 Base64 characters in JSON). The send rights
+(`rightsGet`) come in pages of about 700 bytes of names for the same reason (since 1.5.17; before, a group like
+`*` with all users made one large answer that networks dropping fragments never delivered - the client kept its old
+rights). The client joins the pages and discards them when the hash changes in between.
 
 Local addresses reported by clients (`Net.LocalAddresses`): unicast addresses of interfaces that are up, not
 loopback, no IPv6 link-local or multicast, no IPv4 169.254.x.x. The server keeps at most 32 that parse as IP
@@ -455,8 +458,8 @@ administrator` or `a Client is not allowed to <what>`.
 | `sendResult` | Srv -> S, C | answer | `ok`, `error`, `msgId`, `recipients` (resolved UPNs), `unknownUsers` (recipients without an approved client), `onlineClients` (online sessions of the recipients) | - |
 | `query` | S -> Srv (approved senders) | `mrsend status`, `--wait` | `msgId` | `queryResult` (only for messages sent with the same key, else `ok:false "Message not found"`) |
 | `queryResult` | Srv -> S | answer | `ok`, `error`, `msgId`, `recipients`: list of `{upn, state, receivedAt, confirmedAt, clients: [{machine, instanceId, sentAt, receivedAt, closedAt, closeReason}]}` | - |
-| `rightsGet` | C -> Srv (approved clients) | `status.sendRights` differs from the cached hash | none | `rights` |
-| `rights` | Srv -> C | answer | `canSend`, `hash`, `groups`: list of `{name, members: [UPN]}` | - |
+| `rightsGet` | C -> Srv (approved clients) | `status.sendRights` differs from the cached hash | `offset` (since 1.5.17: first entry of the page; absent = everything in one answer) | `rights` |
+| `rights` | Srv -> C | answer | `canSend`, `hash`, `groups`: list of `{name, members: [UPN]}`; paged: only the entries of the page (about 700 bytes of names, a group may continue on the next page) and `next` (offset of the next page, 0 = last) | - |
 | `supportMailGet` | C -> Srv (approved clients) | `status.supportMail` differs from the stored hash | none | `supportMail` |
 | `supportMail` | Srv -> C | answer | `settings` (`{host, port, security, user, password, from, to}`, absent = none set), `hash` | - |
 

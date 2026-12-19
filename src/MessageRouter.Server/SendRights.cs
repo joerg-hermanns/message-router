@@ -157,6 +157,34 @@ public sealed class SendRights
         return new Allowed(groups, users);
     }
 
+    /// <summary>
+    /// One page of the rights for <see cref="RightsMsg"/>: the entries (one per group member, one for a group without
+    /// members) from <paramref name="offset"/> on, as many as fit into <paramref name="budget"/> bytes of names - at
+    /// least one, so every page makes progress.
+    /// </summary>
+    /// <returns>The groups of this page (in order, members split across pages as needed) and the offset of the next
+    /// page, 0 when this page reaches the end.</returns>
+    public static (List<(string Group, List<string> Members)> Groups, int Next) Page(Allowed allowed, int offset, int budget)
+    {
+        var entries = allowed.Groups.SelectMany(g => g.Value.Count == 0
+            ? [(g.Key, (string?)null)]
+            : g.Value.Select(m => (g.Key, (string?)m))).ToList();
+        var page = new List<(string Group, List<string> Members)>();
+        int i = Math.Max(0, offset), used = 0;
+        for (; i < entries.Count; i++)
+        {
+            var (group, member) = entries[i];
+            bool newGroup = page.Count == 0 || !page[^1].Group.Equals(group, StringComparison.OrdinalIgnoreCase);
+            // JSON overhead estimated: ~30 bytes per group object, quotes and comma per member
+            int cost = (member?.Length + 3 ?? 0) + (newGroup ? group.Length + 30 : 0);
+            if (used > 0 && used + cost > budget) break;
+            used += cost;
+            if (newGroup) page.Add((group, []));
+            if (member != null) page[^1].Members.Add(member);
+        }
+        return (page, i < entries.Count ? i : 0);
+    }
+
     /// <summary>Null when every target is allowed, else the reason.</summary>
     /// <remarks>
     /// Allowed: "@group" of an allowed group, or a single UPN that is a member of one. Patterns are always

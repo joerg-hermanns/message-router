@@ -320,6 +320,49 @@ public sealed class EndToEndTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Send_rights_of_large_groups_come_in_pages_below_the_mtu()
+    {
+        // @alle with 400 members: in one answer that is ~10 KB - IP-fragmented, and dropped by many firewalls
+        var many = Enumerable.Range(1, 400).Select(i => $"user{i:000}.with.a.long.name@hego.intra").ToList();
+        File.WriteAllText(Path.Combine(_dir.FullName, "groups.json"), Groups.Format([
+            ("alle", "Alle", many), ("gf", "", ["chef@hego.intra"]), ("leer", "", []), ("support", "Support", ["a@hego.intra", "b@hego.intra"]),
+        ]));
+        File.WriteAllText(_cfg.SendRightsFile, """{ "rules": [ { "who": ["anna@hego.intra"], "groups": ["gf", "support", "alle", "leer"] } ] }""");
+
+        using var key = KeyPair.Create();
+        using var link = new ServerLink(key, Opts());
+        await link.ConnectAsync();
+        var inst = Protocol.NewId();
+        await link.RequestAsync<StatusMsg>(new RegisterMsg { Identity = "anna@hego.intra", InstanceId = inst, Port = link.LocalPort, Machine = "PC" }, includeKey: true);
+        _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+        var st = await link.RequestAsync<StatusMsg>(new HeartbeatMsg { InstanceId = inst, Port = link.LocalPort });
+
+        // every page stays small: JSON of the message well below a 1500-byte MTU (plus ~50 bytes header and tag)
+        int offset = 0, pages = 0;
+        do
+        {
+            var page = await link.RequestAsync<RightsMsg>(new RightsGetMsg { Offset = offset });
+            Assert.True(page.ToBytes().Length < 1200, $"page {pages} has {page.ToBytes().Length} bytes");
+            Assert.True(page.Next == 0 || page.Next > offset);
+            offset = page.Next;
+            pages++;
+        } while (offset != 0);
+        Assert.True(pages > 10, $"only {pages} page(s)");
+
+        // the client joins the pages: the same as the single answer of older clients, hash included
+        var joined = await MessageRouter.Client.ClientCore.FetchRights(link, CancellationToken.None);
+        var single = await link.RequestAsync<RightsMsg>(new RightsGetMsg(), attempts: 1);   // loopback: no fragment loss
+        Assert.NotNull(joined);
+        Assert.True(joined.CanSend);
+        Assert.Equal(st.SendRights, joined.Hash);
+        Assert.Equal(["alle", "gf", "leer", "support"], joined.Groups.Select(g => g.Name).ToArray());
+        Assert.Equal(single.Groups.Select(g => g.Name + ":" + string.Join(",", g.Members)), joined.Groups.Select(g => g.Name + ":" + string.Join(",", g.Members)));
+        Assert.Equal(400, joined.Groups[0].Members.Count);
+        Assert.Empty(joined.Groups[2].Members);
+        Assert.True(single.ToBytes().Length > 10_000);
+    }
+
+    [Fact]
     public async Task Client_sends_only_to_allowed_groups_and_their_members()
     {
         File.WriteAllText(Path.Combine(_dir.FullName, "groups.json"),

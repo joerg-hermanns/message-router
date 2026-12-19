@@ -479,14 +479,50 @@ public sealed class ClientCore : IDisposable
         if (Rights?.Hash == st.SendRights || _link is null) return;
         try
         {
-            var r = await _link.RequestAsync<RightsMsg>(new RightsGetMsg(), ct: ct);
+            var r = await FetchRights(_link, ct);
+            if (r is null) return;          // changed while fetching: again with the next heartbeat
+            if (_rightsFailed) { _rightsFailed = false; _log.Info("Send rights received again"); }
             Rights = r.CanSend ? r : null;
             _log.Info(Rights is null ? "Sending from the client: not allowed"
                                      : $"Sending from the client allowed to {string.Join(", ", r.Groups.Select(g => "@" + g.Name))}");
             _ui.Post(_ => RightsChanged?.Invoke(), null);
         }
-        catch (TimeoutException) { }        // next heartbeat
+        catch (TimeoutException)
+        {
+            // logged once per failure streak; tried again with every heartbeat
+            if (!_rightsFailed) { _rightsFailed = true; _log.Warn("Send rights: no answer from the server - tried again with the next heartbeat"); }
+        }
         catch (ServerErrorException) { }    // older server
+    }
+
+    /// <summary>True while fetching the send rights fails (so the failure is logged once, not every heartbeat).</summary>
+    private bool _rightsFailed;
+
+    /// <summary>
+    /// Fetches the send rights page by page (<see cref="RightsGetMsg.Offset"/>, since 1.5.17) and joins the pages.
+    /// A server before 1.5.17 ignores the offset and answers everything at once with <see cref="RightsMsg.Next"/> 0.
+    /// </summary>
+    /// <returns>The complete rights, or null when they changed between two pages (different hash).</returns>
+    internal static async Task<RightsMsg?> FetchRights(ServerLink link, CancellationToken ct)
+    {
+        RightsMsg? all = null;
+        int offset = 0;
+        // at most 10000 pages (about 7 MB of names) - a guard against a server that never says "last page"
+        for (int page = 0; page < 10_000; page++)
+        {
+            var r = await link.RequestAsync<RightsMsg>(new RightsGetMsg { Offset = offset }, ct: ct);
+            if (all is null) all = new RightsMsg { CanSend = r.CanSend, Hash = r.Hash };
+            else if (r.Hash != all.Hash) return null;
+            foreach (var g in r.Groups)
+            {
+                // a group may continue from the previous page
+                if (all.Groups.Count > 0 && all.Groups[^1].Name.Equals(g.Name, StringComparison.OrdinalIgnoreCase)) all.Groups[^1].Members.AddRange(g.Members);
+                else all.Groups.Add(new RightsGroup { Name = g.Name, Members = [.. g.Members] });
+            }
+            if (r.Next <= offset) break;    // 0 = last page (also: an old server's single answer)
+            offset = r.Next;
+        }
+        return all;
     }
 
     /// <summary>

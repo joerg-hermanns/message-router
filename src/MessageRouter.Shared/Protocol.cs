@@ -55,6 +55,13 @@ public static class Protocol
     public const int MaxSoundSize = 5 * 1024 * 1024;
     /// <summary>Client update (MessageRouter.exe): transferred in chunks like the alarm sound.</summary>
     public const int UpdateChunkSize = 768;
+
+    /// <summary>
+    /// Send rights (rightsGet / rights) are sent in pages of about this many bytes of group names and member UPNs,
+    /// for the same reason as the chunks: one answer with all members of a large group ("*") would be IP-fragmented.
+    /// Since 1.5.17.
+    /// </summary>
+    public const int RightsPageBytes = 700;
     /// <summary>Largest client update file the server offers (bytes).</summary>
     public const int MaxUpdateSize = 256 * 1024 * 1024;
     /// <summary>OriginalFilename of the client EXE - the server offers and the client installs only this program.</summary>
@@ -496,7 +503,14 @@ public sealed class QueryResultMsg : ProtoMsg
 
 /// <summary>Client → server: which groups / users may the logged-on user send to?</summary>
 /// <remarks>Sent when <see cref="StatusMsg.SendRights"/> changed; answered with <see cref="RightsMsg"/>.</remarks>
-public sealed class RightsGetMsg : ProtoMsg;
+public sealed class RightsGetMsg : ProtoMsg
+{
+    /// <summary>
+    /// Since 1.5.17: the first entry (group member) of the page wanted, starting with 0; the answer says where the
+    /// next page starts (<see cref="RightsMsg.Next"/>). Null (older clients): all rights in one answer.
+    /// </summary>
+    public int? Offset { get; set; }
+}
 
 /// <summary>Client asks for the support mail account (only approved clients get it).</summary>
 /// <remarks>Sent when <see cref="StatusMsg.SupportMail"/> changed; answered with <see cref="SupportMailMsg"/>.</remarks>
@@ -522,7 +536,11 @@ public sealed class RightsMsg : ProtoMsg
     /// <summary>Hash of these rights (compare with <see cref="StatusMsg.SendRights"/>).</summary>
     public string? Hash { get; set; }
     /// <summary>The allowed groups with their members (a user may send to a whole group or to single members).</summary>
+    /// <remarks>In a page (<see cref="RightsGetMsg.Offset"/> set) only the groups and members of this page; a group
+    /// may continue on the next page.</remarks>
     public List<RightsGroup> Groups { get; set; } = [];
+    /// <summary>Since 1.5.17, paged answers only: offset of the next page, 0 = this was the last page.</summary>
+    public int Next { get; set; }
 }
 
 /// <summary>One group in <see cref="RightsMsg"/>.</summary>
