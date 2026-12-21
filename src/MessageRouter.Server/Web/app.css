@@ -388,6 +388,11 @@ input.gdesc:focus { color: inherit; }
 .url-row { display: flex; gap: 8px; align-items: center; }
 .url-row code.url { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
 td.num-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* statistics: right-aligned figures, sortable headings */
+table.stats td.num-cell, table.stats th.num-head { text-align: right; }
+button.th-sort { all: unset; cursor: pointer; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+button.th-sort:hover, button.th-sort.on { color: var(--text); }
+button.th-sort:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 3px; }
 .gcard .add-row { margin-top: 0; }
 .gfoot { margin: 0 -16px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--soft); border-radius: 0 0 var(--radius) var(--radius); font-size: 12.5px; }
 details.gfoot summary { cursor: pointer; color: var(--muted); }

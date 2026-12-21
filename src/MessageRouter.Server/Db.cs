@@ -488,6 +488,24 @@ public sealed class Db : IDisposable
     public List<(long CreatedAt, string Severity)> MessageTimes(long from) =>
         Query("SELECT created_at, severity FROM messages WHERE created_at >= $f", r => (r.GetInt64(0), r.GetString(1)), ("$f", from));
 
+    /// <summary>
+    /// Per user: how many messages created since each of the given times were addressed to them (one SUM per time,
+    /// all in one pass over the messages since the earliest time). Users without such messages are not listed.
+    /// </summary>
+    /// <param name="since">Start times (Unix ms); the counts come in the same order.</param>
+    public List<(string Upn, long[] Counts)> RecipientCountsSince(long[] since)
+    {
+        var sums = string.Join(", ", since.Select((_, i) => $"SUM(CASE WHEN m.created_at >= $s{i} THEN 1 ELSE 0 END)"));
+        var p = since.Select((t, i) => ($"$s{i}", (object?)t)).Append(("$min", since.Min())).ToArray();
+        return Query($"SELECT r.upn, {sums} FROM recipients r JOIN messages m ON m.id = r.message_id " +
+                     "WHERE m.created_at >= $min GROUP BY r.upn COLLATE NOCASE",
+            r => (r.GetString(0), since.Select((_, i) => r.GetInt64(i + 1)).ToArray()), p);
+    }
+
+    /// <summary>Creation time and recipients as the sender gave them (targets) of every message created since <paramref name="from"/>.</summary>
+    public List<(long CreatedAt, string Targets)> TargetsSince(long from) =>
+        Query("SELECT created_at, targets FROM messages WHERE created_at >= $f", r => (r.GetInt64(0), r.GetString(1)), ("$f", from));
+
     // ------------------------------------------------------------------------------------------ recipients / deliveries
     private static RecipientRow MapRec(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), NL(r, 3), NL(r, 4));
 

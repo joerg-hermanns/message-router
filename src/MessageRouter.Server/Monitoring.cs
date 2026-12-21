@@ -7,6 +7,7 @@ using MessageRouter.Shared;
 
 // Monitoring.cs - figures for PRTG (or any other monitor that reads JSON / XML), fetched over the web admin port:
 //   GET /monitoring/prtg?token=...             PRTG sensor "HTTP Data Advanced" (JSON; &format=xml for XML)
+//   GET /monitoring/prtg?token=...&user=upn    messages of one user / group per period (RecipientStats.cs)
 //   GET /monitoring/health?token=...           plain JSON with status ok / warning / error (HTTP 503 on error)
 // The token can also come as header X-MessageRouter-Token. These two URLs skip the Windows logon (a monitor has
 // no Windows account), but not the access list: the PRTG probe must be in access.txt. The token is kept

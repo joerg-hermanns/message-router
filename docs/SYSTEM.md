@@ -956,6 +956,7 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 | `GET /sound`, `GET /sound/file`, `PUT /sound`, `DELETE /sound` | alarm sound info / file / upload (header `X-File-Name`, `.wav` or `.mp3`) / remove |
 | `GET /access`, `PUT /access` | access list with resolved addresses / save (refused with 409 if it would lock out the caller's address) |
 | `GET /log?lines=` | last 10 to 5000 (default 300) lines of `server.log` |
+| `GET /stats/recipients` | messages per user and per group in 1 hour, 8 hours, 1 day, 7, 30, 365 days: `{periods: [{key, label}], historyDays, users: [{name, counts}], groups: [{name, description, exists, counts}]}` (`RecipientStats.Collect`; every approved client user and configured group, also with 0, plus names that only appear in the history) |
 | `GET /monitoring` | monitoring token (`""` = off), access list active, and the figures collected now with every PRTG channel (`warn` / `error` = beyond its limit) |
 | `POST /monitoring/token`, `DELETE /monitoring/token` | create a new token (the old one stops working) / switch monitoring off (audited, token not logged) |
 
@@ -967,6 +968,13 @@ silenced via `RouterServer.SilenceOf`, outdated against the offered update, regi
 states of the last 24 h, offline queue), from `server.log` of the last 24 h (`LogStats`: errors, warnings, refused
 sends) and from the load errors of `groups.json`, `client-send.json` and the client update; cached 25 s. Health:
 error = collecting failed; warning = errors logged, registrations waiting or configuration problems.
+
+`/monitoring/prtg` with `&user=<upn>` or `&group=<name>` (since 1.5.19, `RecipientStats.cs`) answers instead six
+channels `Messages 1 hour` … `Messages 365 days` for that user or group, the sensor message is the name; an unknown
+name gives the PRTG error with 404. Users are counted from `recipients` joined with `messages.created_at`
+(`Db.RecipientCountsSince`, one SUM per period, UPN without case), groups from the `@name` entries of
+`messages.targets` (`Db.TargetsSince`, a group named twice in one message counts once; nested groups are not
+expanded). Not cached.
 
 ### 8.4 Audit log
 

@@ -936,6 +936,71 @@ async function showMessage(id) {
 
 // ------------------------------------------------------------------------------------------------ send
 /** Send message: form for a message from the web admin; "To" suggests @groups and known UPNs (datalist). */
+// ------------------------------------------------------------------------------------------------ statistics
+/**
+ * Statistics: how many messages each user and each group got in the last hour, 8 hours, day, 7, 30 and 365 days
+ * (GET /api/stats/recipients). Sortable by clicking a column; the ⋯ menu copies the PRTG URL of a row.
+ */
+pages.stats = async () => {
+  const [d, mon] = await Promise.all([api('GET', '/stats/recipients'), api('GET', '/monitoring').catch(() => ({}))]);
+  const base = `${location.protocol}//${location.host}/monitoring/prtg?token=`;
+  const copy = async text => { await navigator.clipboard.writeText(text); toast('Copied – add it as sensor “HTTP Data Advanced” in PRTG'); };
+
+  // one table (users or groups) with search, "only with messages", sorting and row menu
+  function section(kind, rows) {
+    const key = 'stats-' + kind;
+    let saved = {};
+    try { saved = JSON.parse(sessionStorage.getItem(key) || '{}') || {}; } catch { saved = {}; }
+    let sort = saved.sort ?? d.periods.length - 1;   // column: -1 = name, 0.. = period (most messages first)
+    const q = h('input', { type: 'search', placeholder: kind === 'users' ? 'Search user …' : 'Search group …', value: saved.q || '', oninput: () => draw() });
+    const onlyActive = toggle(saved.active !== false, 'only with messages', () => draw());
+    const body = h('tbody');
+    const count = h('span', { class: 'muted small' });
+    const heads = h('tr');
+    const name = r => kind === 'users' ? r.name : '@' + r.name;
+    function draw() {
+      sessionStorage.setItem(key, JSON.stringify({ sort, q: q.value, active: onlyActive.input.checked }));
+      const s = q.value.trim().toLowerCase();
+      let list = rows.filter(r => (!s || name(r).toLowerCase().includes(s) || (r.description || '').toLowerCase().includes(s))
+        && (!onlyActive.input.checked || r.counts[r.counts.length - 1] > 0));
+      list = list.slice().sort((a, b) => sort < 0 ? a.name.localeCompare(b.name) : (b.counts[sort] - a.counts[sort]) || a.name.localeCompare(b.name));
+      heads.replaceChildren(...[[-1, kind === 'users' ? 'User (UPN)' : 'Group'], ...d.periods.map((p, i) => [i, p.label])].map(([i, label]) =>
+        h('th', { class: i >= 0 ? 'num-head' : null },
+          h('button', { type: 'button', class: 'th-sort' + (sort === i ? ' on' : ''), title: 'Sort by this column', onclick: () => { sort = i; draw(); } },
+            label, sort === i ? (i < 0 ? ' ▲' : ' ▼') : ''))), h('th'));
+      body.replaceChildren(...list.map(r => h('tr', {},
+        h('td', {}, kind === 'users'
+          ? h('a', { href: '#messages', title: 'Show the messages to this user', onclick: () => sessionStorage.setItem('msgFilter', JSON.stringify({ user: r.name })) }, r.name)
+          : h('span', {}, h('b', {}, '@' + r.name), r.description ? h('span', { class: 'muted small' }, ' – ' + r.description) : null,
+              r.exists ? null : h('span', { class: 'muted small' }, ' (no longer in groups.json)')),
+        ),
+        ...r.counts.map(c => h('td', { class: 'num-cell' + (c ? '' : ' muted') }, c.toLocaleString())),
+        h('td', { class: 'actions' }, mon.token ? rowMenu([
+          ['Copy PRTG URL', () => copy(base + mon.token + (kind === 'users' ? '&user=' : '&group=') + encodeURIComponent(r.name))],
+        ]) : null))));
+      if (!list.length) body.append(h('tr', {}, h('td', { colspan: d.periods.length + 2, class: 'muted' },
+        rows.length ? 'Nothing matches the filter.' : kind === 'users' ? 'No users yet.' : 'No groups yet.')));
+      count.textContent = `${list.length} of ${rows.length}`;
+    }
+    draw();
+    return h('section', { class: 'panel' },
+      h('h2', {}, kind === 'users' ? 'Users' : 'Groups'),
+      h('div', { class: 'toolbar' }, q, onlyActive, h('span', { class: 'grow' }), count),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats' }, h('thead', {}, heads), body)));
+  }
+
+  render(
+    pageHead('Statistics', 'Messages per user and per group. A user counts every message addressed to them (delivered or not); ' +
+      'a group counts the messages sent to @group (a group inside a group is counted for the outer one).',
+      h('button', { onclick: route }, 'Refresh')),
+    d.historyDays < 365 ? h('div', { class: 'notice warn' }, `The history is kept for ${d.historyDays} days (historyDays), so the longer periods only count those days.`) : null,
+    section('groups', d.groups),
+    section('users', d.users),
+    h('p', { class: 'hint' }, 'PRTG: one sensor “HTTP Data Advanced” per user or group with the channels “Messages 1 hour” … “Messages 365 days” – ',
+      mon.token ? ['URL from the ⋯ menu of a row, or ', h('code', {}, '…/monitoring/prtg?token=…&user=UPN'), ' / ', h('code', {}, '&group=name'), '.']
+                : ['first create a token under ', h('a', { href: '#settings', onclick: () => sessionStorage.setItem('setTab', 'monitoring') }, 'Settings › Monitoring (PRTG)'), '.']));
+};
+
 pages.send = async () => {
   const g = await api('GET', '/groups');
   const options = h('datalist', { id: 'targets' }, g.groups.map(x => h('option', { value: '@' + x.name, label: x.description || undefined })), g.known.map(u => h('option', { value: u })));
@@ -1639,6 +1704,8 @@ function monitoringPanel(mon) {
           h('p', { class: 'hint' }, 'Also: ', h('code', {}, '&format=xml'), ' for XML, ', h('code', {}, base + '/monitoring/health?token=…'),
             ' for plain JSON (status ok / warning / error, HTTP 503 on error – e.g. for Uptime Kuma). The token can also be sent as header ',
             h('code', {}, 'X-MessageRouter-Token'), '. The figures are collected at most every ', String(mon.cacheSeconds), ' seconds; a poll interval of 60 seconds or more is enough.'),
+          h('p', { class: 'hint' }, 'Messages per user or group (1 hour … 365 days): one sensor each with ', h('code', {}, '&user=UPN'), ' or ',
+            h('code', {}, '&group=name'), ' – the URLs are in the ⋯ menu on the page ', h('a', { href: '#stats' }, 'Statistics'), '.'),
           mon.accessActive ? h('div', { class: 'notice warn' }, 'The access list is on: add the address of the PRTG probe under ', h('a', { href: '#access' }, 'Access list'), ', otherwise it gets “Access denied”.') : null)
       : h('div', { class: 'notice info' }, 'Switched off – create a token to switch it on. Without a token the monitoring URLs answer “403”.'),
     h('div', { class: 'form-actions' }, tokenBtn, h('span', { class: 'grow' }), offBtn),

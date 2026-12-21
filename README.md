@@ -190,6 +190,7 @@ with *Discard* and *Save changes* as soon as something changed.
 | Approvals | approve / reject / delete clients and senders (with key fingerprint, computer, Windows user, last address) – one by one or several ticked at once; *⋯ → Compare fingerprint* shows the key fingerprint large, to compare it with the client's About window |
 | Clients online | who is online on which computer since when, the address and port the client talks from (all addresses of the computer: hover over or click the (i)), version (older versions marked yellow), last report; filter, show offline clients too, optionally refreshing every 5 s |
 | Messages | history in pages of 50 with search (title, text, recipients, sender) and filters for severity, state, sender and recipient; a click opens the text and the state of every recipient and client (received, confirmed, timeout) |
+| Statistics | how many messages each user and each group got in the last hour, 8 hours, day, 7, 30 and 365 days – sortable, searchable; the ⋯ menu of a row copies its PRTG URL ([details](#messages-per-user-and-group)) |
 | Send message | to UPNs and @groups, title, multi-line text, severity, display time – with a preview of the pop-up; the sender appears as `web:DOMAIN\user` |
 | Groups | create, duplicate, rename, describe and delete groups, add and remove members (UPNs, patterns, @groups), see the resolved users |
 | Client sending | which logged-on users may send from the client, and to which groups ([details](#sending-from-the-client)) |
@@ -722,6 +723,24 @@ The sensor message is only the status, `0`, `1` or `2`. What is wrong is shown o
 PRTG takes the channel limits over when it creates a channel; change them in PRTG afterwards if needed.
 For other tools there is `/monitoring/health?token=…` – plain JSON with `status` ok / warning / error, the reasons
 and all figures, HTTP 503 on error (e.g. Uptime Kuma).
+
+### Messages per user and group
+
+The page *Statistics* shows for every user and every group how many messages they got in the last **1 hour,
+8 hours, 1 day, 7 days, 30 days and 365 days**. A user counts every message addressed to them – delivered or not.
+A group counts the messages a sender sent to `@group`; a group inside a group is counted for the outer group only.
+The counts only reach as far back as the history is kept (`historyDays`, default 365).
+
+The same figures go to PRTG as one sensor *HTTP Data Advanced* per user or group, with the channels
+*Messages 1 hour* … *Messages 365 days* (the URL is in the ⋯ menu of each row):
+
+```
+https://<server>:47843/monitoring/prtg?token=…&user=anna@hego.intra
+https://<server>:47843/monitoring/prtg?token=…&group=it
+```
+
+The sensor message is the user or group. An unknown user or group (typo in the URL) turns the sensor red with
+*unknown user …* / *unknown group …*; `&format=xml` works here too.
 
 ## Client update
 

@@ -396,15 +396,27 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         }
 
         // GET /monitoring/prtg?token=...[&format=xml] - PRTG sensor "HTTP Data Advanced"
+        //     &user=upn or &group=name - messages of one user / group in 1 hour ... 365 days (RecipientStats)
         app.MapGet("/monitoring/prtg", (HttpContext ctx) =>
         {
             bool xml = ctx.Request.Query["format"] == "xml";
-            if (!TokenOk(ctx))
+            IResult Error(string msg, int status) => xml
+                ? Results.Text($"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<prtg>\n  <error>1</error>\n  <text>{System.Security.SecurityElement.Escape(msg)}</text>\n</prtg>\n", "application/xml", Encoding.UTF8, status)
+                : Results.Text(Monitoring.PrtgError(msg), "application/json", Encoding.UTF8, status);
+            if (!TokenOk(ctx)) return Error("Message Router: monitoring token missing or wrong", 403);
+
+            var user = ctx.Request.Query["user"].ToString().Trim();
+            var group = ctx.Request.Query["group"].ToString().Trim().TrimStart('@');
+            if (user.Length > 0 || group.Length > 0)
             {
-                const string msg = "Message Router: monitoring token missing or wrong";
-                return xml
-                    ? Results.Text($"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<prtg>\n  <error>1</error>\n  <text>{msg}</text>\n</prtg>\n", "application/xml", Encoding.UTF8, 403)
-                    : Results.Text(Monitoring.PrtgError(msg), "application/json", Encoding.UTF8, 403);
+                var (users, groups) = RecipientStats.Collect(_h.Db, _h.Server.Groups, Protocol.Now);
+                var (list, name, what) = user.Length > 0 ? (users, user, "user") : (groups, group, "group");
+                // an unknown name (typo in the sensor URL) is an error, not a quiet 0
+                var row = list.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (row is null) return Error($"Message Router: unknown {what} {name}", 404);
+                var label = user.Length > 0 ? row.Name : "@" + row.Name;
+                return xml ? Results.Text(RecipientStats.PrtgXml(label, row.Counts), "application/xml", Encoding.UTF8)
+                           : Results.Text(RecipientStats.PrtgJson(label, row.Counts), "application/json", Encoding.UTF8);
             }
             var m = _mon.Collect();
             return xml ? Results.Text(Monitoring.PrtgXml(m), "application/xml", Encoding.UTF8)
@@ -430,6 +442,20 @@ internal sealed partial class WebAdmin : IAsyncDisposable
     {
         var db = _h.Db;
         var api = app.MapGroup("/api");
+
+        // GET /api/stats/recipients - messages per user and per group in 1 hour ... 365 days (page Statistics).
+        // Response: { periods: [{key, label}], historyDays, users: [{name, counts}], groups: [{name, description, counts}] }
+        api.MapGet("/stats/recipients", () =>
+        {
+            var (users, groups) = RecipientStats.Collect(db, _h.Server.Groups, Protocol.Now);
+            return Ok(new
+            {
+                periods = RecipientStats.Periods.Select(p => new { key = p.Key, label = p.Label }),
+                historyDays = _h.Config.HistoryDays,
+                users = users.Select(r => new { name = r.Name, counts = r.Counts }),
+                groups = groups.Select(r => new { name = r.Name, description = _h.Server.Groups.DescriptionOf(r.Name), exists = _h.Server.Groups.All.ContainsKey(r.Name), counts = r.Counts }),
+            });
+        });
 
         // GET /api/me - who is logged on and facts about the server (shown in the header and on Overview).
         // Response: { user, address, server: { machine, version, udpPort, webPort, fingerprint, certificate, dataDir } }
