@@ -40,6 +40,13 @@ internal sealed class PopupForm : Form
     /// <summary>True once the user moved or resized the popup; TrayApp then leaves it where it is when re-stacking.</summary>
     public bool UserPlaced { get; private set; }
 
+    /// <summary>One line of the header: full width, one line high, cut with "…" instead of wrapping.</summary>
+    private static Label HeaderLine(string text, Font font) => new()
+    {
+        Text = text, Font = font, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Dock = DockStyle.Fill,
+        Height = TextRenderer.MeasureText("Ag", font).Height + 2, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft,
+    };
+
     /// <summary>Builds the popup for a message; the caller positions and shows it.</summary>
     /// <param name="e">The message.</param>
     /// <param name="fontSize">Font size of the message text (from the configuration).</param>
@@ -69,12 +76,23 @@ internal sealed class PopupForm : Form
         var stripe = new Panel { Dock = DockStyle.Left, Width = 6, BackColor = Art.ColorOf(e.Severity) };
         var pic = new PictureBox { Image = Art.SeverityIcon(e.Severity, 40), SizeMode = PictureBoxSizeMode.CenterImage, Width = 48, Dock = DockStyle.Left };
         var sent = Protocol.FromUnixMs(e.SentAt > 0 ? e.SentAt : e.ReceivedAt).ToLocalTime();
-        var info = new Label
-        {
-            Dock = DockStyle.Fill, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0),
-            Text = $"From: {e.From}\n{sent:yyyy-MM-dd HH:mm}   ·   {Art.LabelOf(e.Severity)}",
-            Font = new Font("Segoe UI", 9.5f),
-        };
+        // sender and time/severity each in a line of their own that never wraps: a long sender without spaces (e.g. a
+        // mail address) used to wrap after "From:" and push both lines out of the header – now it ends in "…" and the
+        // full sender is the tooltip
+        var info = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(8, 0, 0, 0) };
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        info.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        info.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        info.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        info.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        var infoFont = new Font("Segoe UI", 9.5f);
+        var from = HeaderLine($"From: {e.From}", infoFont);
+        var when = HeaderLine($"{sent:yyyy-MM-dd HH:mm}   ·   {Art.LabelOf(e.Severity)}", infoFont);
+        info.Controls.Add(from, 0, 1);
+        info.Controls.Add(when, 0, 2);
+        var tip = new ToolTip();
+        tip.SetToolTip(from, e.From);
+        Disposed += (_, _) => tip.Dispose();
         header.Controls.Add(info);
         header.Controls.Add(pic);
         header.Controls.Add(stripe);
