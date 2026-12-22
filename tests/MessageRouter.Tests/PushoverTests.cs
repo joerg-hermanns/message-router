@@ -120,12 +120,12 @@ public sealed class PushoverTests : IDisposable
     {
         long now = Protocol.Now;
         Message("m0", now);
-        Assert.Equal(0, _svc.Enqueue("m0", [Anna]));                        // no key
+        Assert.Equal(0, _svc.Enqueue("m0", Severity.High, [Anna]));                        // no key
         await Set(new() { Key = Key, Forward = false });
-        Assert.Equal(0, _svc.Enqueue("m0", [Anna]));                        // not switched on
+        Assert.Equal(0, _svc.Enqueue("m0", Severity.High, [Anna]));                        // not switched on
         await Set(new() { Forward = true });
         Message("m1", now);
-        Assert.Equal(1, _svc.Enqueue("m1", ["Anna@x.de", "bob@x.de"]));
+        Assert.Equal(1, _svc.Enqueue("m1", Severity.High, ["Anna@x.de", "bob@x.de"]));
         await Process(now);
         await Process(now);
         var f = Assert.Single(_fake.Messages);
@@ -134,7 +134,7 @@ public sealed class PushoverTests : IDisposable
 
         // switched off between sending and forwarding
         Message("m2", now);
-        _svc.Enqueue("m2", [Anna]);
+        _svc.Enqueue("m2", Severity.High, [Anna]);
         await Set(new() { Forward = false });
         await Process(now);
         Assert.Equal(PushStates.Skipped, Push("m2").State);
@@ -150,7 +150,7 @@ public sealed class PushoverTests : IDisposable
     {
         await Set(new() { Key = Key });
         long now = Protocol.Now;
-        foreach (var id in new[] { "a", "b" }) { Message(id, now); _svc.Enqueue(id, [Anna]); }
+        foreach (var id in new[] { "a", "b" }) { Message(id, now); _svc.Enqueue(id, Severity.High, [Anna]); }
         _fake.Answer = (_, _) => (status, body);
         await Process(now);
         await Process(now + 1000);                                          // paused: no second request
@@ -169,11 +169,11 @@ public sealed class PushoverTests : IDisposable
     {
         await Set(new() { Key = Key });
         long now = Protocol.Now;
-        Message("confirmed", now); _svc.Enqueue("confirmed", [Anna]);
+        Message("confirmed", now); _svc.Enqueue("confirmed", Severity.High, [Anna]);
         _db.SetRecipientState("confirmed", Anna, RecipientStates.Confirmed, now, now);
         await Process(now + 120_000);
         Assert.Equal(PushStates.Skipped, Push("confirmed").State);
-        Message("old", now, keepMs: 1000); _svc.Enqueue("old", [Anna]);
+        Message("old", now, keepMs: 1000); _svc.Enqueue("old", Severity.High, [Anna]);
         await Process(now + 3601_000);
         Assert.Equal(PushStates.Failed, Push("old").State);
         Assert.Empty(_fake.Messages);
@@ -184,17 +184,39 @@ public sealed class PushoverTests : IDisposable
     {
         await Set(new() { Key = Key });
         long now = Protocol.Now;
-        Message("m1", now); _svc.Enqueue("m1", [Anna]);
+        Message("m1", now); _svc.Enqueue("m1", Severity.High, [Anna]);
         _fake.Answer = (_, _) => (400, BadUser);
         await Process(now);
         Assert.Equal(PushStates.Failed, Push("m1").State);
         Assert.NotNull(_svc.StateOf(Anna).KeyProblem);
         Message("m2", now);
-        Assert.Equal(0, _svc.Enqueue("m2", [Anna]));
+        Assert.Equal(0, _svc.Enqueue("m2", Severity.High, [Anna]));
         Assert.Null(_svc.Problem);                                          // concerns the user, not the server
         _fake.Answer = null;
         Assert.Null((await Set(new() { Key = Key })).KeyProblem);
-        Assert.Equal(1, _svc.Enqueue("m2", [Anna]));
+        Assert.Equal(1, _svc.Enqueue("m2", Severity.High, [Anna]));
+    }
+
+    [Fact]
+    public async Task OnlyFromTheChosenSeverity()
+    {
+        Assert.Equal(Severity.Low, (await Set(new() { Key = Key })).MinSeverity);        // default: all
+        var before = _svc.HashFor(Anna);
+        int calls = _fake.Calls.Count;
+        var set = await Set(new() { MinSeverity = Severity.High });
+        Assert.True(set is { Ok: true, Forward: true, MinSeverity: Severity.High });
+        Assert.NotEqual(before, set.Hash);                                                // the other computers notice it
+        Assert.Equal(calls, _fake.Calls.Count);
+        foreach (var (sev, n) in new[] { (Severity.Low, 0), (Severity.Medium, 0), (Severity.High, 1), (Severity.Critical, 1) })
+        {
+            Message("m" + sev, Protocol.Now, sev: sev);
+            Assert.Equal(n, _svc.Enqueue("m" + sev, sev, [Anna]));
+        }
+        // kept by other changes and a server restart
+        await Set(new() { Forward = false });
+        Assert.Equal(Severity.High, New().StateOf(Anna).MinSeverity);
+        Assert.Equal(Severity.High, (await Set(new() { Key = Key2, Forward = true })).MinSeverity);
+        Assert.Equal(Severity.High, (await Set(new() { MinSeverity = (Severity)99 })).MinSeverity);
     }
 
     [Fact]

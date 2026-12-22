@@ -37,6 +37,8 @@ public sealed record PushoverUser
     public string Key { get; init; } = "";
     /// <summary>"Forward to Pushover".</summary>
     public bool Forward { get; init; }
+    /// <summary>Only messages of this severity or higher (default: all).</summary>
+    public Severity MinSeverity { get; init; }
     /// <summary>When the key was stored (Unix ms).</summary>
     public long Since { get; init; }
     /// <summary>Pushover refused the key: nothing is sent until the user saves a key again.</summary>
@@ -198,7 +200,8 @@ public sealed class PushoverService
         var u = User(upn);
         return new PushoverMsg
         {
-            Ok = error is null, Error = error, KeyHint = u?.Key[^4..], Forward = u?.Forward ?? false, KeyProblem = u?.Error, Hash = HashOf(u),
+            Ok = error is null, Error = error, KeyHint = u?.Key[^4..], Forward = u?.Forward ?? false,
+            MinSeverity = u?.MinSeverity ?? Severity.Low, KeyProblem = u?.Error, Hash = HashOf(u),
         };
     }
 
@@ -206,7 +209,7 @@ public sealed class PushoverService
     public string? HashFor(string upn) => Available ? HashOf(User(upn)) : null;
 
     private static string HashOf(PushoverUser? u) => u is null ? "none"
-        : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{u.Key}\n{u.Forward}\n{u.Error}")))[..16];
+        : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{u.Key}\n{u.Forward}\n{u.MinSeverity}\n{u.Error}")))[..16];
 
     /// <summary>
     /// A user changes the own settings in the client. A new key is checked with Pushover first, so this can take
@@ -235,10 +238,12 @@ public sealed class PushoverService
                     : "The key could not be checked: " + r.Error);
         }
         var forward = m.Forward ?? cur?.Forward ?? true;
-        if (check || forward != cur?.Forward)
+        // an undefined number from the network counts as "all"
+        var min = m.MinSeverity is { } s && Enum.IsDefined(s) ? s : cur?.MinSeverity ?? Severity.Low;
+        if (check || forward != cur?.Forward || min != cur.MinSeverity)
         {
-            SetUser(upn, new PushoverUser { Key = key, Forward = forward, Since = check ? Protocol.Now : cur!.Since, Error = check ? null : cur!.Error });
-            _log.Info($"Pushover: {upn} on {machine} {(check ? "stored a key, " : "")}forwarding {(forward ? "on" : "off")}");
+            SetUser(upn, new PushoverUser { Key = key, Forward = forward, MinSeverity = min, Since = check ? Protocol.Now : cur!.Since, Error = check ? null : cur!.Error });
+            _log.Info($"Pushover: {upn} on {machine} {(check ? "stored a key, " : "")}forwarding {(forward ? $"on, from {min.Upper()}" : "off")}");
         }
         if (m.Test)
         {
@@ -282,15 +287,16 @@ public sealed class PushoverService
     /// Queues a new message for the recipients who forward to Pushover.
     /// </summary>
     /// <param name="messageId">The stored message.</param>
+    /// <param name="severity">Its severity; users can set a minimum.</param>
     /// <param name="users">Recipients with an approved client (a deleted or rejected user gets nothing on the phone any more).</param>
     /// <returns>Number of users it is forwarded to.</returns>
-    public int Enqueue(string messageId, IEnumerable<string> users)
+    public int Enqueue(string messageId, Severity severity, IEnumerable<string> users)
     {
         List<string> to;
         lock (_lock)
         {
             if (!Ready(_data.Config) || _data.Users.Count == 0) return 0;
-            to = users.Select(u => u.ToLowerInvariant()).Where(u => _data.Users.GetValueOrDefault(u) is { Forward: true, Error: null }).Distinct().ToList();
+            to = users.Select(u => u.ToLowerInvariant()).Where(u => _data.Users.GetValueOrDefault(u) is { Forward: true, Error: null } p && severity >= p.MinSeverity).Distinct().ToList();
         }
         if (to.Count == 0) return 0;
         _db.InsertPushes(messageId, to);

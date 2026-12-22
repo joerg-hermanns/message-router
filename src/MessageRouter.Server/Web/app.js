@@ -1672,9 +1672,10 @@ function pushoverPanel(po) {
     h('div', { class: 'hint' }, q ? `Monthly quota: ${q.remaining} of ${q.limit} messages left, renewed ${fmt(q.reset)}. ` : 'The monthly quota is shown after a test or the first message. ',
       'Every recipient counts as one message. Texts longer than 1024 characters are shortened.'),
     h('h3', {}, 'Users with a key'),
-    po.users.length ? table(['User', 'Forwarding', 'Key stored', ''], po.users.map(u => h('tr', {},
+    po.users.length ? table(['User', 'Forwarding', 'From severity', 'Key stored', ''], po.users.map(u => h('tr', {},
       h('td', {}, u.upn),
       h('td', {}, u.error ? st('rejected', u.error) : u.forward ? st('approved', 'on') : st('offline', 'off')),
+      h('td', {}, u.minSeverity === 'LOW' ? 'all' : sev(u.minSeverity)),
       h('td', { class: 'nowrap' }, fmt(u.since)),
       h('td', {}, rowMenu([['Remove key', async () => {
         if (!await ask(`Remove the Pushover key of ${u.upn}? The user can enter it again in the client.`, 'Remove', 'danger')) return;

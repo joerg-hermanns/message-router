@@ -16,6 +16,8 @@ internal sealed class PushoverForm : Form
     private readonly TextBox _key = new() { Width = 330, MaxLength = 60, PlaceholderText = "30 letters and digits", Margin = new Padding(0, 1, 6, 0) };
     private readonly Button _save = new() { Text = "Add key", AutoSize = true, Margin = Padding.Empty };
     private readonly CheckBox _forward = new() { Text = "Forward to Pushover", AutoSize = true, Checked = true, Margin = new Padding(0, 14, 0, 0) };
+    /// <summary>In the order of <see cref="Severity"/>, so SelectedIndex can be cast.</summary>
+    private readonly ComboBox _min = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190, Margin = Padding.Empty };
     private readonly Button _test = new() { Text = "Send test", AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
     private readonly Button _delete = new() { Text = "Delete key", AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
     private readonly Label _result = new() { AutoSize = true, MaximumSize = new Size(440, 0), MinimumSize = new Size(440, 34), Margin = new Padding(0, 12, 0, 0) };
@@ -48,6 +50,11 @@ internal sealed class PushoverForm : Form
         var keyRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
         keyRow.Controls.Add(_key);
         keyRow.Controls.Add(_save);
+        _min.Items.AddRange(["LOW – all messages", "MEDIUM and higher", "HIGH and higher", "CRITICAL only"]);
+        _min.SelectedIndex = 0;
+        var minRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
+        minRow.Controls.Add(new Label { Text = "From severity", AutoSize = true, Margin = new Padding(17, 4, 8, 0) });
+        minRow.Controls.Add(_min);
         // the window is shown modeless, so DialogResult would not close it
         var close = new Button { Text = "Close", AutoSize = true, Margin = Padding.Empty };
         close.Click += (_, _) => Close();
@@ -55,7 +62,7 @@ internal sealed class PushoverForm : Form
         buttons.Controls.AddRange([_test, _delete, close]);
 
         var layout = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill };
-        layout.Controls.AddRange([intro, _state, _keyLabel, keyRow, _forward, _result, buttons]);
+        layout.Controls.AddRange([intro, _state, _keyLabel, keyRow, _forward, minRow, _result, buttons]);
         Controls.Add(layout);
         AcceptButton = _save;
         CancelButton = close;
@@ -63,13 +70,18 @@ internal sealed class PushoverForm : Form
         _key.TextChanged += (_, _) => UpdateButtons();
         _save.Click += async (_, _) =>
         {
-            if (await Apply(new PushoverSetMsg { Key = _key.Text.Trim(), Forward = _forward.Checked }, "Checking the key with Pushover …", "Key saved.")) _key.Clear();
+            if (await Apply(new PushoverSetMsg { Key = _key.Text.Trim(), Forward = _forward.Checked, MinSeverity = (Severity)_min.SelectedIndex }, "Checking the key with Pushover …", "Key saved.")) _key.Clear();
         };
         _forward.CheckedChanged += async (_, _) =>
         {
             // without a key the box is only the choice for the key about to be added
-            if (_showing || _core.Pushover?.KeyHint is null) return;
+            if (_showing || _core.Pushover?.KeyHint is null) { UpdateButtons(); return; }
             await Apply(new PushoverSetMsg { Forward = _forward.Checked }, "Saving …", _forward.Checked ? "Messages are forwarded." : "Messages are no longer forwarded.");
+        };
+        _min.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_showing || _core.Pushover?.KeyHint is null) return;
+            await Apply(new PushoverSetMsg { MinSeverity = (Severity)_min.SelectedIndex }, "Saving …", "Severity saved.");
         };
         _test.Click += async (_, _) => await Apply(new PushoverSetMsg { Test = true }, "Sending …", "Test sent – check your phone.");
         _delete.Click += async (_, _) =>
@@ -95,7 +107,12 @@ internal sealed class PushoverForm : Form
         _keyLabel.Text = has ? "Replace with another user key" : "Your Pushover user key";
         _save.Text = has ? "Replace" : "Add key";
         _showing = true;
-        _forward.Checked = !has || p.Forward;
+        // without a key the choices for the key about to be added stay as the user set them
+        if (has)
+        {
+            _forward.Checked = p.Forward;
+            _min.SelectedIndex = Math.Clamp((int)p.MinSeverity, 0, _min.Items.Count - 1);
+        }
         _showing = false;
         UpdateButtons();
     }
@@ -104,6 +121,7 @@ internal sealed class PushoverForm : Form
     {
         bool has = _core.Pushover?.KeyHint != null;
         _key.Enabled = _forward.Enabled = !_busy;
+        _min.Enabled = !_busy && _forward.Checked;
         _save.Enabled = !_busy && _key.Text.Trim().Length > 0;
         _test.Enabled = _delete.Enabled = !_busy && has;
     }

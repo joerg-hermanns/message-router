@@ -672,8 +672,8 @@ empty = proxy settings of the computer). *Test* checks connection and token and 
 user key. The page also shows the monthly quota and the users with a key; *Remove key* deletes one.
 
 **User** (tray menu *Add Pushover key …*, later *Pushover …*): enter the user key from the Pushover app, tick *Forward
-to Pushover*, *Send test*. The server checks a new key with Pushover before it stores it. Key and tick belong to the
-user, not to the computer: they apply on every computer the user logs on to and can be changed or deleted there. The
+to Pushover*, choose from which severity (*LOW – all messages* to *CRITICAL only*), *Send test*. The server checks a new key with Pushover before it stores it. Key, tick and severity belong
+to the user, not to the computer: they apply on every computer the user logs on to and can be changed or deleted there. The
 menu item is only shown while Pushover is switched on.
 
 - **What is sent**: title, text (with its formatting, as far as Pushover knows it), sender and severity – or with *Title

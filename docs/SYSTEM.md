@@ -463,8 +463,8 @@ administrator` or `a Client is not allowed to <what>`.
 | `supportMailGet` | C -> Srv (approved clients) | `status.supportMail` differs from the stored hash | none | `supportMail` |
 | `supportMail` | Srv -> C | answer | `settings` (`{host, port, security, user, password, from, to}`, absent = none set), `hash` | - |
 | `pushoverGet` | C -> Srv (approved clients, since 1.6.0) | `status.pushover` differs from the known stamp | none | `pushover` |
-| `pushoverSet` | C -> Srv (approved clients, since 1.6.0) | the user changes the Pushover settings | `key` (new key, `""` = delete, absent = keep), `forward` (absent = keep), `test` (send a test message) | `pushover`, after up to 15 s (the server asks pushover.net first) |
-| `pushover` | Srv -> C | answer | `ok`, `error`, `keyHint` (last 4 characters, absent = no key), `forward`, `keyProblem`, `hash` | - |
+| `pushoverSet` | C -> Srv (approved clients, since 1.6.0) | the user changes the Pushover settings | `key` (new key, `""` = delete, absent = keep), `forward` (absent = keep), `minSeverity` (since 1.6.1, absent = keep), `test` (send a test message) | `pushover`, after up to 15 s (the server asks pushover.net first) |
+| `pushover` | Srv -> C | answer | `ok`, `error`, `keyHint` (last 4 characters, absent = no key), `forward`, `minSeverity` (since 1.6.1), `keyProblem`, `hash` | - |
 
 Any other message type sent to the server (for example a `deliver` from a client) is answered with
 `ack ok:false`.
@@ -1036,8 +1036,8 @@ logged as warnings. The daily report lists these lines in the section *Web admin
 
 ### 9.3 Pushover (`Pushover.cs`)
 
-- `RouterServer.Submit` calls `PushoverService.Enqueue`: one `pushes` row per recipient who forwards and has an
-  approved client. `RunAsync` sends them in order, one request at a time (15 s timeout), independent of the popups.
+- `RouterServer.Submit` calls `PushoverService.Enqueue`: one `pushes` row per recipient who forwards messages of this
+  severity (`PushoverUser.MinSeverity`, default all) and has an approved client. `RunAsync` sends them in order, one request at a time (15 s timeout), independent of the popups.
 - **Whole queue pauses** (nothing is lost): not reachable or HTTP 5xx 10 s up to 5 min, HTTP 429 (quota) or token
   refused 15 min; saving the settings ends the pause. **Only the push fails**: other HTTP 4xx. `user` invalid also marks
   the user's key (`Error`), so it is not used again: many bad requests get the server's address blocked by Pushover.

@@ -892,7 +892,7 @@ public sealed class RouterServer : IDisposable
                                  string.Join(", ", m.To.Select(t => Clean(t, 300))), title.Length > 0 ? title : null, text, format, m.Severity,
                                  m.TimeoutSeconds, expires);
         _db.InsertMessage(row, res.Users);
-        int pushes = Pushover.Enqueue(row.Id, res.Users.Where(u => known.Contains(u, StringComparer.OrdinalIgnoreCase)));
+        int pushes = Pushover.Enqueue(row.Id, row.Severity, res.Users.Where(u => known.Contains(u, StringComparer.OrdinalIgnoreCase)));
         // only for the answer and the log: the actual delivery happens in Tick
         var online = _db.OnlineSessions().Where(s => res.Users.Contains(s.Upn)).ToList();
         var unknown = res.Users.Where(u => !known.Contains(u, StringComparer.OrdinalIgnoreCase)).ToList();

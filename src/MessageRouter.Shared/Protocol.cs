@@ -550,6 +550,8 @@ public sealed class PushoverSetMsg : ProtoMsg
     public string? Key { get; set; }
     /// <summary>"Forward to Pushover"; null = unchanged.</summary>
     public bool? Forward { get; set; }
+    /// <summary>Forward only messages of this severity or higher; null = unchanged. Since 1.6.1.</summary>
+    public Severity? MinSeverity { get; set; }
     /// <summary>True: send a test message to the user's devices afterwards.</summary>
     public bool Test { get; set; }
 }
@@ -565,6 +567,8 @@ public sealed class PushoverMsg : ProtoMsg
     public string? KeyHint { get; set; }
     /// <summary>Messages are forwarded.</summary>
     public bool Forward { get; set; }
+    /// <summary>Only messages of this severity or higher are forwarded. Since 1.6.1 (older servers: all).</summary>
+    public Severity MinSeverity { get; set; }
     /// <summary>Set when Pushover refused the stored key: nothing is forwarded until a key is saved again.</summary>
     public string? KeyProblem { get; set; }
     /// <summary>Compare with <see cref="StatusMsg.Pushover"/>.</summary>

@@ -941,7 +941,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         // -------------------------------------------------------------------------- Pushover
         // GET /api/settings/pushover - settings, quota and the users with a key. Neither the token nor a key is returned.
         // Response: { enabled, hasToken, includeText, proxy, problem, quota: { limit, remaining, reset (ms) } | null,
-        //             users: [{ upn, forward, since, error }] }
+        //             users: [{ upn, forward, minSeverity, since, error }] }
         api.MapGet("/settings/pushover", () =>
         {
             var p = _h.Server.Pushover;
@@ -950,7 +950,7 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             {
                 enabled = c.Enabled, hasToken = !string.IsNullOrEmpty(c.Token), includeText = c.IncludeText, proxy = c.Proxy ?? "", problem = p.Problem,
                 quota = p.Quota is { } q ? new { limit = q.Limit, remaining = q.Remaining, reset = q.Reset } : null,
-                users = p.Users.Select(u => new { upn = u.Upn, forward = u.User.Forward, since = u.User.Since, error = u.User.Error }),
+                users = p.Users.Select(u => new { upn = u.Upn, forward = u.User.Forward, minSeverity = u.User.MinSeverity.Upper(), since = u.User.Since, error = u.User.Error }),
             });
         });
 
