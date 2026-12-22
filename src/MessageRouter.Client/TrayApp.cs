@@ -41,6 +41,9 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Control _invoker = new();
     private HistoryForm? _history;
     private SendForm? _sendForm;
+    private PushoverForm? _pushoverForm;
+    /// <summary>"Pushover ..." - visible only when the server offers it.</summary>
+    private readonly ToolStripMenuItem _pushoverItem;
     /// <summary>"Send message ..." - visible only when the server granted send rights.</summary>
     private readonly ToolStripMenuItem _sendItem;
     private readonly TrayPromoter? _promoter;
@@ -113,6 +116,8 @@ internal sealed class TrayApp : ApplicationContext
         _endSilenceItem = new ToolStripMenuItem("End silence", null, (_, _) => EndSilence(byUser: true)) { Visible = false };
         menu.Items.Add(_silenceItem);
         menu.Items.Add(_endSilenceItem);
+        _pushoverItem = new ToolStripMenuItem("Pushover …", null, (_, _) => ShowPushover()) { Visible = false };
+        menu.Items.Add(_pushoverItem);
         menu.Items.Add("About …", null, (_, _) => ShowInfo());
         menu.Items.Add("Reconnect", null, (_, _) => _core.Reconnect());
         menu.Items.Add(_autostartItem);
@@ -148,6 +153,7 @@ internal sealed class TrayApp : ApplicationContext
         // subscribe before Start(), so no early event is missed
         _core.StateChanged += OnStateChanged;
         _core.RightsChanged += OnRightsChanged;
+        _core.PushoverChanged += OnPushoverChanged;
         _core.MessageArrived += OnMessageArrived;
         _core.SilenceEndRequested += () => { if (_silence.IsActive(Protocol.Now)) EndSilence(byUser: false, byAdmin: true); };
         _core.Updater.Ready += TryUpdate;
@@ -173,6 +179,25 @@ internal sealed class TrayApp : ApplicationContext
         UpdateSendItem();
         // rights withdrawn while the send window is open: close it, the server would refuse the send anyway
         if (_core.Rights is null && _sendForm is { IsDisposed: false }) _sendForm.Close();
+    }
+
+    /// <summary>Menu item: hidden without Pushover on the server; the check mark shows that messages are forwarded.</summary>
+    private void OnPushoverChanged()
+    {
+        var p = _core.Pushover;
+        _pushoverItem.Visible = p != null;
+        _pushoverItem.Text = p is { KeyHint: null } ? "Add Pushover key …" : "Pushover …";
+        _pushoverItem.Checked = p is { KeyHint: not null, KeyProblem: null, Forward: true };
+        if (p is null && _pushoverForm is { IsDisposed: false }) _pushoverForm.Close();
+    }
+
+    /// <summary>Opens the Pushover settings (single instance).</summary>
+    private void ShowPushover()
+    {
+        if (_core.Pushover is null) return;
+        if (_pushoverForm is { IsDisposed: false }) { _pushoverForm.Activate(); return; }
+        _pushoverForm = new PushoverForm(_core);
+        _pushoverForm.Show();
     }
 
     /// <summary>The send item stays visible while offline but is disabled, with a tooltip saying why.</summary>
@@ -342,7 +367,7 @@ internal sealed class TrayApp : ApplicationContext
     private void TryUpdate()
     {
         if (_core.Updater.ReadyVersion is null) { _updateTimer.Stop(); return; }
-        if (_popups.Count > 0 || _sendForm is { IsDisposed: false })
+        if (_popups.Count > 0 || _sendForm is { IsDisposed: false } || _pushoverForm is { IsDisposed: false })
         {
             _updateTimer.Start();             // look again later
             return;

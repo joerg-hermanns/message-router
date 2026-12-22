@@ -102,6 +102,8 @@ public sealed class RouterServer : IDisposable
     public UpdateStore Update => _update;
     /// <summary>Mail account for "Send logfile to support", handed out to approved clients.</summary>
     public SupportMailStore SupportMail { get; }
+    /// <summary>Forwarding to the users' phones (pushover.dat).</summary>
+    public PushoverService Pushover { get; }
     /// <summary>Daily statistics mail (report.json).</summary>
     public ReportService Report { get; }
     /// <summary>When this server instance was created (UTC) - also after a restart from the web admin; for the uptime in monitoring.</summary>
@@ -124,6 +126,7 @@ public sealed class RouterServer : IDisposable
         _sound = new SoundStore(cfg.SoundDir);
         _update = new UpdateStore(cfg.UpdateDir, log);
         SupportMail = new SupportMailStore(cfg.DataDir, log);
+        Pushover = new PushoverService(cfg.DataDir, db, log);
         Report = new ReportService(cfg, db, this, log);
     }
 
@@ -140,7 +143,8 @@ public sealed class RouterServer : IDisposable
         var recv = Task.Run(() => ReceiveLoop(ct), ct);
         var engine = Task.Run(() => EngineLoop(ct), ct);
         var report = Task.Run(() => Report.RunAsync(ct), ct);
-        try { await Task.WhenAll(recv, engine, report).ConfigureAwait(false); }
+        var pushover = Task.Run(() => Pushover.RunAsync(ct), ct);
+        try { await Task.WhenAll(recv, engine, report, pushover).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         _log.Info("Message Router Server stopped");
     }
@@ -443,6 +447,7 @@ public sealed class RouterServer : IDisposable
             UpdateSize = upd?.Data.Length ?? 0,
             UpdateSignature = upd?.Signature,
             SupportMail = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? this.SupportMail.Hash : null,
+            Pushover = reg.Kind == Kinds.Client && reg.Status == RegStatus.Approved ? this.Pushover.HashFor(reg.Identity) : null,
             UpdateSpreadSeconds = upd is null ? 0 : _cfg.ClientUpdateSpreadMinutes * 60,
             // empty hash = the user may not send; sent as null so the client hides "Send message"
             // the administrator ended this client's silence: repeated until the client reports it ended
@@ -508,6 +513,7 @@ public sealed class RouterServer : IDisposable
     /// <item><c>soundGet</c> / <c>updateGet</c>: one chunk of the alarm sound / client update per request.</item>
     /// <item><c>send</c>: senders send to anybody; clients only within their send rights; answer SendResult.</item>
     /// <item><c>rightsGet</c> / <c>supportMailGet</c> (approved client): details behind the hashes in StatusMsg.</item>
+    /// <item><c>pushoverGet</c> / <c>pushoverSet</c> (approved client): the user's Pushover settings, answer Pushover.</item>
     /// <item><c>query</c> (sender): delivery state of a message this sender sent, answer QueryResult.</item>
     /// </list>
     /// Requests that are not allowed for this peer (not approved, wrong kind) fall through to the default branch
@@ -573,6 +579,14 @@ public sealed class RouterServer : IDisposable
 
             case SupportMailGetMsg when approved && c.Reg.Kind == Kinds.Client:
                 Answer(c, new SupportMailMsg { Settings = SupportMail.Current, Hash = SupportMail.Hash });
+                break;
+
+            case PushoverGetMsg when approved && c.Reg.Kind == Kinds.Client:
+                Answer(c, Pushover.StateOf(c.Reg.Identity));
+                break;
+
+            case PushoverSetMsg ps when approved && c.Reg.Kind == Kinds.Client:
+                _ = OnPushoverSet(c, ps);
                 break;
 
             case QueryMsg q:
@@ -749,6 +763,22 @@ public sealed class RouterServer : IDisposable
         };
     }
 
+    /// <summary>
+    /// A user changes the own Pushover settings. Checking a key takes a request to pushover.net, so this runs outside
+    /// the packet loop and answers later; repeated packets of the client are dropped by the replay guard meanwhile.
+    /// </summary>
+    private async Task OnPushoverSet(Ctx c, PushoverSetMsg m)
+    {
+        PushoverMsg answer;
+        try { answer = await Task.Run(() => Pushover.SetAsync(c.Reg.Identity, c.Reg.Machine, m, CancellationToken.None)).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            _log.Error($"Pushover settings of {c.Reg.Identity}: {ex.Message}");
+            answer = Pushover.StateOf(c.Reg.Identity, "The server could not save the settings.");
+        }
+        lock (_gate) Answer(c, answer);
+    }
+
     // ------------------------------------------------------------------------------------------ silence
     /// <summary>
     /// Takes the silence a client reported (register / heartbeat) and writes every change to server.log:
@@ -862,11 +892,12 @@ public sealed class RouterServer : IDisposable
                                  string.Join(", ", m.To.Select(t => Clean(t, 300))), title.Length > 0 ? title : null, text, format, m.Severity,
                                  m.TimeoutSeconds, expires);
         _db.InsertMessage(row, res.Users);
+        int pushes = Pushover.Enqueue(row.Id, res.Users.Where(u => known.Contains(u, StringComparer.OrdinalIgnoreCase)));
         // only for the answer and the log: the actual delivery happens in Tick
         var online = _db.OnlineSessions().Where(s => res.Users.Contains(s.Upn)).ToList();
         var unknown = res.Users.Where(u => !known.Contains(u, StringComparer.OrdinalIgnoreCase)).ToList();
         _log.Info($"Message {row.Id} from {senderName} ({m.Severity.Upper()}) to {row.Targets} -> {res.Users.Count} user(s), " +
-                  $"{online.Count} Client(s) online" + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
+                  $"{online.Count} Client(s) online" + (pushes > 0 ? $", {pushes} by Pushover" : "") + (unknown.Count > 0 ? $", unknown: {string.Join(", ", unknown)}" : ""));
         _wake.Release();
         return new SendResultMsg { Ok = true, MsgId = row.Id, Recipients = res.Users.ToList(), UnknownUsers = unknown, OnlineClients = online.Count };
     }

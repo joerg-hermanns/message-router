@@ -97,6 +97,10 @@ public sealed class ClientCore : IDisposable
     public SupportMailClient SupportMail { get; }
     /// <summary>Raised on the UI thread when the support mail account arrived or was removed.</summary>
     public event Action? SupportMailChanged;
+    /// <summary>The user's Pushover settings as stored on the server; null: not offered by the server (or not known yet).</summary>
+    public PushoverMsg? Pushover { get; private set; }
+    /// <summary>Raised on the UI thread when <see cref="Pushover"/> changed.</summary>
+    public event Action? PushoverChanged;
     /// <summary>Raised on the UI thread when <see cref="Rights"/> changed (send menu must be enabled/disabled).</summary>
     public event Action? RightsChanged;
     /// <summary>Raised on the UI thread when <see cref="State"/> or <see cref="StateText"/> changed.</summary>
@@ -248,6 +252,7 @@ public sealed class ClientCore : IDisposable
                         await SyncSound(status, ct);
                         await SyncRights(status, ct);
                         await SyncSupportMail(status, ct);
+                        await SyncPushover(status, ct);
                         Updater.Offer(status, () => _link, ct);
                         break;
                     case RegStatus.Pending:
@@ -546,6 +551,39 @@ public sealed class ClientCore : IDisposable
         }
         catch (TimeoutException) { }        // next heartbeat
         catch (ServerErrorException) { }    // older server
+    }
+
+    /// <summary>
+    /// Keeps <see cref="Pushover"/> in step with the server: a changed stamp in the status means the user changed the
+    /// settings on another computer, the administrator removed the key, or Pushover was switched on or off.
+    /// </summary>
+    private async Task SyncPushover(StatusMsg st, CancellationToken ct)
+    {
+        if (st.Pushover == Pushover?.Hash) return;
+        try { SetPushover(st.Pushover is null || _link is null ? null : await _link.RequestAsync<PushoverMsg>(new PushoverGetMsg(), ct: ct)); }
+        catch (TimeoutException) { }        // next heartbeat
+        catch (ServerErrorException) { }
+    }
+
+    private void SetPushover(PushoverMsg? p) => _ui.Post(_ => { Pushover = p; PushoverChanged?.Invoke(); }, null);
+
+    /// <summary>Changes the user's Pushover settings on the server.</summary>
+    /// <returns>Null when done, else the error text. Never throws for network problems.</returns>
+    public async Task<string?> SetPushoverAsync(PushoverSetMsg m)
+    {
+        var link = _link;
+        if (link is null || State != ConnState.Online) return "Not connected to the server.";
+        try
+        {
+            // about 20 s: the server asks pushover.net before it answers
+            var r = await link.RequestAsync<PushoverMsg>(m, attempts: 6, ct: _cts.Token);
+            Pushover = r;
+            PushoverChanged?.Invoke();
+            return r.Ok ? null : r.Error ?? "error";
+        }
+        catch (TimeoutException) { return "No answer from the server."; }
+        catch (ServerErrorException ex) { return ex.Message; }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException) { return "The connection to the server was interrupted."; }
     }
 
     /// <summary>Send a message as the logged-on user (the server checks the rights again).</summary>

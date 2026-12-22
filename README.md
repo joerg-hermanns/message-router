@@ -22,7 +22,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Pushover](#forwarding-to-pushover) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 How it works inside – architecture, trust model, the UDP protocol byte by byte, delivery engine, storage and
@@ -137,6 +137,7 @@ there as administrator.
 | `C:\ProgramData\MessageRouter\access.txt` | computers allowed to use the web admin (applies immediately) |
 | `C:\ProgramData\MessageRouter\report.json` | daily report: on/off, time, recipients, when the last one was sent |
 | `C:\ProgramData\MessageRouter\support-mail.dat` | mail account for *Send logfile to support* (DPAPI, machine) |
+| `C:\ProgramData\MessageRouter\pushover.dat` | [Pushover](#forwarding-to-pushover): API token and the keys of the users (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\monitoring.dat` | token for [monitoring with PRTG](#monitoring-with-prtg) (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\web-cert.bin` | self-signed certificate of the web admin (DPAPI, machine) |
 | `C:\ProgramData\MessageRouter\firewall.txt` | names of the firewall rules the server created (to remove them after a port change) |
@@ -322,7 +323,7 @@ user (**UPN**, e.g. `max.mustermann@hego.de`; accounts without UPN: `user@DNSDOM
 - **Tray menu**: status, *Send message …* (only for users allowed to, see [Sending from the client](#sending-from-the-client)), *Message history* (all received messages), *About* (UPN, port, addresses, key
   fingerprints; *Show logs* opens `client.log` live – new lines appear within a second, *Follow* keeps the view at the
   end, *Open folder* shows the file in Explorer; *Send logfile to support* mails it zipped, see
-  [Send logfile to support](#send-logfile-to-support)), *Silence for …*, *Reconnect*, *Start with Windows*, *Exit*.
+  [Send logfile to support](#send-logfile-to-support)), *Silence for …*, *Pushover …* (see [Forwarding to Pushover](#forwarding-to-pushover)), *Reconnect*, *Start with Windows*, *Exit*.
   The menu opens with a left click too; a double click opens the message history.
 - **Silence for …** (30 minutes, 1, 2, 4 or 8 hours): no pop-ups for that time. Messages that arrive meanwhile are
   kept in the message history ("not shown (silenced)") and count as not confirmed on the server (state *timeout*,
@@ -660,6 +661,38 @@ fails, the user only sees *Unable to send now, please try again later*; the reas
 **Every approved client receives the password.** Use a mailbox that may only send (no mailbox access, ideally only to
 the support address), not a personal account.
 
+## Forwarding to Pushover
+
+Users can get their messages on their phone too, through the external service [Pushover](https://pushover.net). The
+**server** forwards, so this also works while the user's computer is off. Popups do not depend on it.
+
+**Administrator** (web admin *Settings → Pushover*): create one application on pushover.net, enter its API token,
+switch *Pushover* on. The server needs HTTPS access to `api.pushover.net` (directly or through the proxy given there;
+empty = proxy settings of the computer). *Test* checks connection and token and optionally sends a test message to a
+user key. The page also shows the monthly quota and the users with a key; *Remove key* deletes one.
+
+**User** (tray menu *Add Pushover key …*, later *Pushover …*): enter the user key from the Pushover app, tick *Forward
+to Pushover*, *Send test*. The server checks a new key with Pushover before it stores it. Key and tick belong to the
+user, not to the computer: they apply on every computer the user logs on to and can be changed or deleted there. The
+menu item is only shown while Pushover is switched on.
+
+- **What is sent**: title, text (with its formatting, as far as Pushover knows it), sender and severity – or with *Title
+  only* everything but the text. **These messages leave your network**; choose *Title only* if they must not.
+- **Length**: Pushover takes 1024 characters, longer texts are shortened and lose their formatting.
+- **Priority**: LOW = silent, MEDIUM and HIGH = normal, CRITICAL = high (also during the quiet hours of the phone).
+- **One push per message and user**, however many computers the user has. *Silence for …* concerns only the computer.
+  Confirming is only possible at the computer; opening the message on the phone does not close the popup.
+- **Pushover not reachable, quota used up or token refused**: the messages wait and are sent later, until they expire
+  (`offlineQueueHours`, at least one hour) or are confirmed at the computer. The reason is shown on the settings
+  page and as configuration problem in the monitoring and the daily report. A key that Pushover refuses is no longer
+  used; the user sees that in the client.
+- **State**: the details of a message (page *Messages*) show per user whether it was sent to Pushover.
+- **Quota**: 10,000 messages per month for a Pushover account, 25,000 for a team; every recipient counts.
+- Nothing is forwarded to users without an approved client, e.g. after their registrations were deleted.
+
+Token and keys are stored encrypted in `pushover.dat` (DPAPI, machine). Clients and web admin never get them back,
+only the last four characters of the own key.
+
 ## Daily report
 
 Once a day the server mails a summary (*Settings → Daily report*: on/off, time of day, recipients – empty means the
@@ -840,6 +873,7 @@ readable for administrators only. They work directly on the database; the runnin
 | **Server from DNS** | DNS (SRV / TXT) only gives the address; the client still checks the server key it remembers (or `serverFingerprint`), so a forged record leads to *Server key mismatch*, not to another server. |
 | **Client update** | Only via the encrypted channel of the trusted server, and only with a valid release signature (ECDSA P-256, public key built into the client, private key never on the server). Size, SHA-256, program name and a higher version are checked before the client replaces itself. |
 | **Support mail** | The SMTP account reaches only approved clients, through the encrypted channel; stored with DPAPI on server (machine) and client (user). A user can still read it in memory of their own process – use a send-only mailbox. |
+| **Pushover** | API token and user keys stay on the server (DPAPI, machine); the token goes only to `api.pushover.net` over HTTPS. Forwarded messages leave the network – off by default, *Title only* leaves out the text. |
 | **Protected data** | The server's data folder is restricted to Administrators and SYSTEM; the program belongs in `Program Files`. |
 | **Web admin** | HTTPS only; access list (`access.txt`) checked before anything else; Windows logon (Kerberos / NTLM) and membership in `web.admins`; changes need a custom header (no cross-site requests); strict Content-Security-Policy, no external resources; every change logged with account and address; lock-out guards for the access list and `web.admins`. |
 
@@ -864,7 +898,7 @@ UDP, default port 47800. Packets start with `MRT1`, a kind and a direction byte:
 | `UnknownKey` (5) | server: "unknown key id" – the client registers again |
 
 The JSON messages (`register`, `heartbeat`, `status`, `deliver`, `received`, `closed`, `dismiss`, `send`,
-`sendResult`, `query`, `queryResult`, `soundGet`, `soundChunk`, `ack`, `bye`) are defined in
+`sendResult`, `query`, `queryResult`, `soundGet`, `soundChunk`, `pushoverGet`, `pushoverSet`, `pushover`, `ack`, `bye`) are defined in
 [`src/MessageRouter.Shared/Protocol.cs`](src/MessageRouter.Shared/Protocol.cs). The server repeats a delivery
 (2, 4, 8, 15, then every 30 s) until the client acknowledges it with `received`; `closed` reports confirmation or
 the end of the display time and is repeated by the client until acknowledged, even across restarts.

@@ -133,6 +133,7 @@ public sealed class ReportService
         if (_server.Groups.LoadError is { } g) problems.Add("groups.json: " + g);
         if (_server.SendRights.LoadError is { } r) problems.Add("client-send.json: " + r);
         if (_server.Update.Problem is { } u) problems.Add("client update: " + u);
+        if (_server.Pushover.Problem is { } p) problems.Add("Pushover: " + p);
         return Report.Build(new Report.Input(from, to, Identity.Machine, AppInfo.Version, log, db, _server.Update.Current?.Version,
             _server.SupportMail.Current != null, problems, _cfg.LogLevel <= LogLevel.Info));
     }

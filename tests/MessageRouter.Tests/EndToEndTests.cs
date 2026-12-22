@@ -38,6 +38,67 @@ public sealed class EndToEndTests : IAsyncLifetime
 
     private LinkOptions Opts() => new() { Server = $"127.0.0.1:{_server.Port}", PinFile = Path.Combine(_dir.FullName, Guid.NewGuid() + ".pin") };
 
+    /// <summary>The key entered on one computer is known on the user's other computer; messages are forwarded while both are off.</summary>
+    [Fact]
+    public async Task Pushover_settings_follow_the_user_and_messages_are_forwarded()
+    {
+        var fake = new PushoverTests.FakePushover();
+        _server.Pushover.HandlerFactory = () => fake;
+        var keys = new List<KeyPair>();
+        async Task<(ServerLink Link, Func<Task<StatusMsg>> Status)> Client(string upn, string machine, bool approve = true)
+        {
+            var key = KeyPair.Create(); keys.Add(key);
+            var link = new ServerLink(key, Opts());
+            await link.ConnectAsync();
+            var instance = Protocol.NewId();
+            Task<StatusMsg> Reg() => link.RequestAsync<StatusMsg>(new RegisterMsg
+            {
+                Kind = Kinds.Client, Identity = upn, Machine = machine, OsUser = "x", InstanceId = instance, Port = link.LocalPort, Addresses = ["127.0.0.1"],
+            }, includeKey: true);
+            await Reg();
+            if (approve) _db.SetStatus(Convert.ToHexString(key.KeyId), RegStatus.Approved);
+            return (link, Reg);
+        }
+        var (pc1, status1) = await Client("Anna@hego.intra", "PC1");
+        var (pc2, status2) = await Client("anna@hego.intra", "PC2");
+        var (bob, statusBob) = await Client("bob@hego.intra", "PC3");
+        var (stranger, statusStranger) = await Client("anna@hego.intra", "PC4", approve: false);
+        try
+        {
+            Assert.Null((await status1()).Pushover);                                     // not set up on the server
+            _server.Pushover.Save(new PushoverConfig { Enabled = true, Token = new string('t', 30) });
+            var before = (await status2()).Pushover;
+            Assert.NotNull(before);
+            Assert.Null((await statusStranger()).Pushover);
+            await Assert.ThrowsAsync<ServerErrorException>(() => stranger.RequestAsync<PushoverMsg>(new PushoverSetMsg { Key = new string('s', 30) }));
+
+            var set = await pc1.RequestAsync<PushoverMsg>(new PushoverSetMsg { Key = new string('u', 26) + "Zz99", Forward = true }, attempts: 6);
+            Assert.True(set.Ok, set.Error);
+            Assert.NotEqual(before, (await status2()).Pushover);
+            var got = await pc2.RequestAsync<PushoverMsg>(new PushoverGetMsg());
+            Assert.Equal(("Zz99", true, set.Hash), (got.KeyHint, got.Forward, got.Hash));
+            Assert.Null((await bob.RequestAsync<PushoverMsg>(new PushoverGetMsg())).KeyHint);
+
+            foreach (var s in _db.OnlineSessions()) _db.SetSessionOffline(s.InstanceId);
+            var res = _server.SendFromWeb("admin", new SendMsg { To = ["@it"], Title = "Server down", Text = "**now**", Severity = Severity.Critical });
+            Assert.True(res.Ok, res.Error);
+            for (int i = 0; i < 100 && fake.Messages.Count == 0; i++) await Task.Delay(50);
+            var f = Assert.Single(fake.Messages);                                        // one push for two computers, none for bob
+            Assert.Equal(("Server down", "1", new string('u', 26) + "Zz99"), (f["title"], f["priority"], f["user"]));
+
+            // the last approved client is gone (user left): nothing goes to the phone any more
+            foreach (var k in keys.Take(2)) _db.SetStatus(Convert.ToHexString(k.KeyId), RegStatus.Rejected);
+            res = _server.SendFromWeb("admin", new SendMsg { To = ["anna@hego.intra"], Text = "x" });
+            Assert.True(res.Ok, res.Error);
+            Assert.Empty(_db.Pushes(res.MsgId!));
+        }
+        finally
+        {
+            foreach (var l in new[] { pc1, pc2, bob, stranger }) l.Dispose();
+            foreach (var k in keys) k.Dispose();
+        }
+    }
+
     [Fact]
     public async Task Register_approve_send_receive_confirm()
     {

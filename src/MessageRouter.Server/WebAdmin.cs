@@ -675,6 +675,8 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             {
                 m.Id, m.CreatedAt, m.Sender, m.FromLabel, m.Targets, m.Title, m.Text, m.Format, severity = m.Severity.Upper(),
                 timeout = m.TimeoutSec, m.ExpiresAt, q.Recipients,
+                // forwarded to Pushover: [{ upn, state: pending|sent|failed|skipped, doneAt, error }]
+                pushes = db.Pushes(m.Id).Select(p => new { p.Upn, p.State, p.DoneAt, p.Error }),
             });
         });
 
@@ -933,6 +935,53 @@ internal sealed partial class WebAdmin : IAsyncDisposable
             catch (SmtpFailedException ex) { Audit(ctx, $"support mail test to {s.To} failed: {ex.Message}"); return Bad(ex.Message, 502); }
             catch (IOException ex) { Audit(ctx, $"support mail test to {s.To} failed: {ex.Message}"); return Bad(ex.Message, 502); }
             Audit(ctx, $"support mail test sent to {s.To} via {s.Host}:{s.Port}");
+            return Ok(new { ok = true });
+        });
+
+        // -------------------------------------------------------------------------- Pushover
+        // GET /api/settings/pushover - settings, quota and the users with a key. Neither the token nor a key is returned.
+        // Response: { enabled, hasToken, includeText, proxy, problem, quota: { limit, remaining, reset (ms) } | null,
+        //             users: [{ upn, forward, since, error }] }
+        api.MapGet("/settings/pushover", () =>
+        {
+            var p = _h.Server.Pushover;
+            var c = p.Config;
+            return Ok(new
+            {
+                enabled = c.Enabled, hasToken = !string.IsNullOrEmpty(c.Token), includeText = c.IncludeText, proxy = c.Proxy ?? "", problem = p.Problem,
+                quota = p.Quota is { } q ? new { limit = q.Limit, remaining = q.Remaining, reset = q.Reset } : null,
+                users = p.Users.Select(u => new { upn = u.Upn, forward = u.User.Forward, since = u.User.Since, error = u.User.Error }),
+            });
+        });
+
+        // PUT /api/settings/pushover - Body: PushoverRequest (empty token = keep the saved one). Applies at once.
+        api.MapPut("/settings/pushover", (HttpContext ctx, PushoverRequest req) =>
+        {
+            var c = PushoverFrom(req);
+            if (PushoverService.Validate(c) is { } e) return Bad(e);
+            _h.Server.Pushover.Save(c);
+            Audit(ctx, $"set Pushover: {(c.Enabled ? "on" : "off")}, {(c.IncludeText ? "with" : "without")} message text, proxy {(string.IsNullOrEmpty(c.Proxy) ? "-" : c.Proxy)}{(string.IsNullOrWhiteSpace(req.Token) ? "" : ", new token")}");
+            return Ok(new { ok = true });
+        });
+
+        // POST /api/settings/pushover/test - checks token and connection with the values of the form (not saved); with
+        // userKey also sends a test message to it. Response: { ok: true }; 502 with the error.
+        api.MapPost("/settings/pushover/test", async (HttpContext ctx, PushoverRequest req) =>
+        {
+            var c = PushoverFrom(req) with { Enabled = true };
+            if (PushoverService.Validate(c) is { } e) return Bad(e);
+            var key = (req.UserKey ?? "").Trim();
+            if (key.Length > 0 && !PushoverService.IsKey(key)) return Bad("User key: 30 letters and digits.");
+            var error = await _h.Server.Pushover.TestAsync(c, key, ctx.RequestAborted);
+            Audit(ctx, $"tested Pushover: {error ?? "ok"}");
+            return error is null ? Ok(new { ok = true }) : Bad(error, 502);
+        });
+
+        // DELETE /api/settings/pushover/users?upn=... - removes the key of a user. Response: { ok: true }; 404 if there is none.
+        api.MapDelete("/settings/pushover/users", (HttpContext ctx, string upn) =>
+        {
+            if (!_h.Server.Pushover.RemoveUser(upn)) return Bad("This user has no Pushover key.", 404);
+            Audit(ctx, $"removed the Pushover key of {upn}");
             return Ok(new { ok = true });
         });
 
@@ -1516,6 +1565,24 @@ internal sealed partial class WebAdmin : IAsyncDisposable
         };
         return s.Validate() is { } e ? (null, e) : (s, null);
     }
+
+    /// <summary>Body of PUT /api/settings/pushover and POST /api/settings/pushover/test.</summary>
+    public sealed class PushoverRequest
+    {
+        public bool Enabled { get; set; }
+        /// <summary>Null or empty: keep the saved token (it is never sent to the browser).</summary>
+        public string? Token { get; set; }
+        public bool IncludeText { get; set; } = true;
+        public string? Proxy { get; set; }
+        /// <summary>Test only: also send a test message to this user key.</summary>
+        public string? UserKey { get; set; }
+    }
+
+    private PushoverConfig PushoverFrom(PushoverRequest r) => new()
+    {
+        Enabled = r.Enabled, IncludeText = r.IncludeText, Proxy = (r.Proxy ?? "").Trim(),
+        Token = string.IsNullOrWhiteSpace(r.Token) ? _h.Server.Pushover.Config.Token : r.Token.Trim(),
+    };
 
     /// <summary>Body of POST /api/registrations/bulk.</summary>
     public sealed class BulkRequest

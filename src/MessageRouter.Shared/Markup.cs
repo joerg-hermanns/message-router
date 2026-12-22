@@ -26,6 +26,9 @@ public static class Markup
     private static readonly (int R, int G, int B)[] Colors =
         [(0xC0, 0x00, 0x00), (0x00, 0x80, 0x00), (0x00, 0x50, 0xC8), (0xE0, 0x70, 0x00), (0x70, 0x70, 0x70), (0x80, 0x00, 0x80)];
 
+    /// <summary>"#rrggbb" of a <see cref="Run.Color"/> (1..n).</summary>
+    public static string ColorHex(int color) => $"#{Colors[color - 1].R:x2}{Colors[color - 1].G:x2}{Colors[color - 1].B:x2}";
+
     /// <summary>Inline styles of a <see cref="Run"/>; can be combined.</summary>
     [Flags]
     public enum Style { None = 0, Bold = 1, Italic = 2, Underline = 4, Strike = 8, Code = 16 }

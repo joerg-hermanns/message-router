@@ -164,6 +164,9 @@ public static class RegStatus
 [JsonDerivedType(typeof(UpdateChunkMsg), "updateChunk")]
 [JsonDerivedType(typeof(SupportMailGetMsg), "supportMailGet")]
 [JsonDerivedType(typeof(SupportMailMsg), "supportMail")]
+[JsonDerivedType(typeof(PushoverGetMsg), "pushoverGet")]
+[JsonDerivedType(typeof(PushoverSetMsg), "pushoverSet")]
+[JsonDerivedType(typeof(PushoverMsg), "pushover")]
 public abstract class ProtoMsg
 {
     /// <summary>
@@ -270,6 +273,11 @@ public sealed class StatusMsg : ProtoMsg
     public string? UpdateSignature { get; set; }
     /// <summary>Clients: hash of the support mail settings ("Send logfile to support"); changes → supportMailGet. Null: none set.</summary>
     public string? SupportMail { get; set; }
+    /// <summary>
+    /// Clients: version stamp of the user's Pushover settings; changes (also on another computer) → pushoverGet.
+    /// Null: the server does not offer Pushover. Since 1.6.0.
+    /// </summary>
+    public string? Pushover { get; set; }
     /// <summary>Clients wait a random time up to this before they download, so not all load at once.</summary>
     public int UpdateSpreadSeconds { get; set; }
     /// <summary>
@@ -525,6 +533,41 @@ public sealed class SupportMailMsg : ProtoMsg
     /// <summary>Null: no support mail set on the server.</summary>
     public SupportMailSettings? Settings { get; set; }
     /// <summary><see cref="SupportMailSettings.Hash"/> of these settings (compare with <see cref="StatusMsg.SupportMail"/>).</summary>
+    public string? Hash { get; set; }
+}
+
+/// <summary>Client -&gt; server: the logged-on user's Pushover settings. Answered with <see cref="PushoverMsg"/>. Since 1.6.0.</summary>
+public sealed class PushoverGetMsg : ProtoMsg;
+
+/// <summary>
+/// Client -&gt; server: the logged-on user changes the own Pushover settings; they apply on all computers of the user.
+/// The server checks a new key with Pushover before it answers with a <see cref="PushoverMsg"/>, so the answer can
+/// take several seconds. Since 1.6.0.
+/// </summary>
+public sealed class PushoverSetMsg : ProtoMsg
+{
+    /// <summary>New user key; "" = delete the key; null = keep the stored one.</summary>
+    public string? Key { get; set; }
+    /// <summary>"Forward to Pushover"; null = unchanged.</summary>
+    public bool? Forward { get; set; }
+    /// <summary>True: send a test message to the user's devices afterwards.</summary>
+    public bool Test { get; set; }
+}
+
+/// <summary>Server -&gt; client: the user's Pushover settings. Never contains the key itself. Since 1.6.0.</summary>
+public sealed class PushoverMsg : ProtoMsg
+{
+    /// <summary>False: the change was refused, see <see cref="Error"/>; the other fields show what is stored.</summary>
+    public bool Ok { get; set; } = true;
+    /// <summary>Why the change was refused.</summary>
+    public string? Error { get; set; }
+    /// <summary>The last four characters of the stored key; null = no key stored.</summary>
+    public string? KeyHint { get; set; }
+    /// <summary>Messages are forwarded.</summary>
+    public bool Forward { get; set; }
+    /// <summary>Set when Pushover refused the stored key: nothing is forwarded until a key is saved again.</summary>
+    public string? KeyProblem { get; set; }
+    /// <summary>Compare with <see cref="StatusMsg.Pushover"/>.</summary>
     public string? Hash { get; set; }
 }
 

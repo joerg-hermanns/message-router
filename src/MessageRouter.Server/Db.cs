@@ -167,11 +167,46 @@ public sealed class Db : IDisposable
               message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, upn TEXT NOT NULL, instance_id TEXT NOT NULL,
               machine TEXT NOT NULL, sent_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, last_attempt INTEGER,
               received_at INTEGER, closed_at INTEGER, close_reason TEXT, PRIMARY KEY (message_id, instance_id));
+            CREATE TABLE IF NOT EXISTS pushes (
+              message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, upn TEXT NOT NULL, state TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0, done_at INTEGER, error TEXT, PRIMARY KEY (message_id, upn));
+            CREATE INDEX IF NOT EXISTS ix_pushes_state ON pushes(state);
             """);
     }
 
     /// <summary>Closes the connection.</summary>
     public void Dispose() { lock (_lock) _c.Dispose(); }
+
+    // ------------------------------------------------------------------------------------------ Pushover
+    /// <summary>Queues a message for forwarding to these users (lower-case UPNs).</summary>
+    public void InsertPushes(string messageId, IEnumerable<string> upns) => InTransaction(() =>
+    {
+        foreach (var u in upns) Exec("INSERT OR IGNORE INTO pushes (message_id, upn, state) VALUES ($m, $u, 'pending')", ("$m", messageId), ("$u", u));
+    });
+
+    /// <summary>The oldest pushes that are not done yet (rowid = order of queuing).</summary>
+    public List<PushRow> PendingPushes(int limit) =>
+        Query($"SELECT {PushCols} FROM pushes WHERE state='pending' ORDER BY rowid LIMIT $n", MapPush, ("$n", limit));
+
+    /// <summary>All pushes of a message.</summary>
+    public List<PushRow> Pushes(string messageId) =>
+        Query($"SELECT {PushCols} FROM pushes WHERE message_id=$m ORDER BY upn", MapPush, ("$m", messageId));
+
+    /// <summary>Counts a failed attempt; returns the number of attempts so far.</summary>
+    public int CountPushAttempt(string messageId, string upn) =>
+        Query("UPDATE pushes SET attempts=attempts+1 WHERE message_id=$m AND upn=$u RETURNING attempts", r => r.GetInt32(0), ("$m", messageId), ("$u", upn)).FirstOrDefault();
+
+    /// <summary>Records the result of a push (one of <see cref="PushStates"/>).</summary>
+    public void FinishPush(string messageId, string upn, string state, string? error, long now) =>
+        Exec("UPDATE pushes SET state=$s, error=$e, done_at=$n WHERE message_id=$m AND upn=$u",
+             ("$s", state), ("$e", error), ("$n", now), ("$m", messageId), ("$u", upn));
+
+    /// <summary>Drops everything that is still queued.</summary>
+    public void CancelPushes(string reason, long now) =>
+        Exec("UPDATE pushes SET state='skipped', error=$e, done_at=$n WHERE state='pending'", ("$e", reason), ("$n", now));
+
+    private const string PushCols = "message_id, upn, state, done_at, error";
+    private static PushRow MapPush(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetInt64(3), r.IsDBNull(4) ? null : r.GetString(4));
 
     // ------------------------------------------------------------------------------------------ helpers
     /// <summary>The open transaction of <see cref="InTransaction"/>; every command is attached to it while set.</summary>
@@ -636,3 +671,15 @@ public sealed class Db : IDisposable
 /// <summary>Source-generated JSON for the <c>sessions.addresses</c> column (a JSON array of strings).</summary>
 [System.Text.Json.Serialization.JsonSerializable(typeof(List<string>))]
 internal partial class DbJson : System.Text.Json.Serialization.JsonSerializerContext;
+
+/// <summary>A message forwarded to a user's phone (table pushes).</summary>
+/// <param name="State">One of <see cref="PushStates"/>.</param>
+/// <param name="DoneAt">When it was sent or given up (Unix ms).</param>
+/// <param name="Error">Why it was not sent.</param>
+public sealed record PushRow(string MessageId, string Upn, string State, long? DoneAt, string? Error);
+
+/// <summary>Values of pushes.state.</summary>
+public static class PushStates
+{
+    public const string Pending = "pending", Sent = "sent", Failed = "failed", Skipped = "skipped";
+}

@@ -228,6 +228,7 @@ internal sealed class Monitoring
             if (srv.Groups.LoadError is { } g) config.Add("groups.json: " + g);
             if (srv.SendRights.LoadError is { } r) config.Add("client-send.json: " + r);
             if (srv.Update.Problem is { } u) config.Add("client update: " + u);
+            if (srv.Pushover.Problem is { } po) config.Add("Pushover: " + po);
             m.ConfigProblems = config.Count;
             m.Groups = srv.Groups.All.Count;
             long bytes = 0;

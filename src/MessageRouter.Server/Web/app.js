@@ -909,6 +909,12 @@ function deliveryBar(m) {
       m.timeouts ? `${m.timeouts} timeout` : '', m.expired ? `${m.expired} not delivered` : ''].filter(Boolean).join(' · ')));
 }
 
+/** Table cell: whether the message was forwarded to the user's phone. @param {object} [p] { state, doneAt, error } */
+function pushCell(p) {
+  if (!p) return h('td', { class: 'muted' }, '–');
+  const [cls, label] = { sent: ['approved', 'sent'], pending: ['pending', 'waiting'], failed: ['rejected', 'failed'] }[p.state] || ['offline', 'not sent'];
+  return h('td', { class: 'small' }, st(cls, label), h('div', {}, p.error || (p.doneAt ? fmt(p.doneAt) : '')));
+}
 /**
  * Shows one message in a dialog: its text and the delivery state per recipient and per client.
  * @param {string} id message id
@@ -924,9 +930,10 @@ async function showMessage(id) {
       h('span', {}, `delivery until ${fmt(m.expiresAt)}`)),
     h('div', { class: 'markup-paper' }, renderMarkup(m.text, m.format)),
     h('h3', {}, 'Recipients'),
-    table(['User', 'State', 'Received', 'Confirmed', 'Clients'], m.recipients.map(r => h('tr', {},
+    table(['User', 'State', 'Received', 'Confirmed', m.pushes.length ? 'Pushover' : null, 'Clients'].filter(Boolean), m.recipients.map(r => h('tr', {},
       h('td', {}, r.upn), h('td', {}, st(r.state, stateLabel[r.state])),
       h('td', { class: 'nowrap' }, fmt(r.receivedAt)), h('td', { class: 'nowrap' }, fmt(r.confirmedAt)),
+      m.pushes.length ? pushCell(m.pushes.find(p => p.upn === r.upn)) : null,
       h('td', { class: 'small' }, r.clients.length ? r.clients.map(c => h('div', {},
         h('b', {}, c.machine), ': sent ', fmt(c.sentAt), ' · received ', fmt(c.receivedAt),
         c.closedAt ? ` · closed ${fmt(c.closedAt)} (${reasonLabel[c.closeReason] || c.closeReason})` : '')) : h('span', { class: 'muted' }, 'not sent yet (offline)'))))),
@@ -1519,6 +1526,7 @@ pages.settings = async () => {
   const sm = await api('GET', '/settings/supportmail');
   const rp = await api('GET', '/settings/report');
   const mon = await api('GET', '/monitoring');
+  const po = await api('GET', '/settings/pushover');
   const defPort = { starttls: 587, ssl: 465, none: 25 };
   const mHost = h('input', { value: sm.host, placeholder: 'smtp.example.com' });
   const mPort = h('input', { type: 'number', min: 1, max: 65535, value: sm.port });
@@ -1576,6 +1584,7 @@ pages.settings = async () => {
       actions(mSave, mTest, h('span', { class: 'grow' }), mRemove),
       h('div', { class: 'hint' }, '"Send test mail" sends from the server with the values above, also before they are saved.'),
       mResult]],
+    ['pushover', 'Pushover', pushoverPanel(po)],
     ['report', 'Daily report', reportPanel(rp)],
     ['monitoring', 'Monitoring (PRTG)', monitoringPanel(mon)],
     ['update', 'Client update', [
@@ -1620,6 +1629,58 @@ pages.settings = async () => {
         }, e.target) }, 'Restart server'))]],
   ]));
 };
+
+/**
+ * Pushover: token, options, connection test, and the users who stored a key in their client.
+ * @param {object} po GET /api/settings/pushover: { enabled, hasToken, includeText, proxy, problem, quota, users }
+ * @returns {HTMLElement} the panel for the Settings page
+ */
+function pushoverPanel(po) {
+  const enabled = toggle(po.enabled, 'offer Pushover to the users');
+  const token = h('input', { type: 'password', autocomplete: 'new-password', placeholder: po.hasToken ? 'saved – empty = keep it' : '30 letters and digits' });
+  const content = segmented([['text', 'Title and text'], ['title', 'Title only']], po.includeText ? 'text' : 'title');
+  const proxy = h('input', { value: po.proxy, placeholder: 'empty = proxy settings of the server' });
+  const testKey = h('input', { autocomplete: 'off', placeholder: 'optional, not saved' });
+  const out = h('div', {});
+  const body = () => ({ enabled: enabled.input.checked, token: token.value, includeText: content.value === 'text', proxy: proxy.value });
+  const save = h('button', { class: 'primary', onclick: e => guarded(async () => {
+    await api('PUT', '/settings/pushover', body());
+    toast('Saved – clients show the change within a minute'); route();
+  }, e.target) }, 'Save');
+  const test = h('button', { onclick: e => guarded(async () => {
+    out.replaceChildren(h('div', { class: 'notice info' }, 'Asking pushover.net …'));
+    try {
+      await api('POST', '/settings/pushover/test', { ...body(), userKey: testKey.value });
+      out.replaceChildren(h('div', { class: 'notice ok' }, 'Connection and token are fine.' + (testKey.value.trim() ? ' A test message was sent.' : '')));
+    } catch (err) { out.replaceChildren(h('div', { class: 'notice bad' }, 'Test failed: ' + err.message)); }
+  }, e.target) }, 'Test');
+  const active = po.users.filter(u => u.forward && !u.error).length;
+  const q = po.quota;
+  return h('div', {},
+    h('p', { class: 'lead' }, 'Users can get their messages on their phone too, through the external service pushover.net – also while their computer is off. ',
+      'Create one application on pushover.net and enter its API token here; every user then adds the own user key in the client (tray menu "Add Pushover key …"). ',
+      'Token and keys are stored encrypted on the server.'),
+    po.problem ? h('div', { class: 'notice bad' }, `Not sending at the moment: ${po.problem}. Messages wait and are sent later.`)
+      : po.enabled ? h('div', { class: 'notice ok' }, `On – ${active} user(s) forward their messages.`)
+      : h('div', { class: 'notice info' }, 'Off – the clients do not show Pushover.'),
+    h('div', { class: 'form-grid' },
+      field('Pushover', enabled), field('API token / key of the application', token, po.hasToken ? 'a token is saved' : null, 'span2'),
+      field('What is sent', content, 'the messages leave your network'), field('Proxy', proxy, 'e.g. http://proxy.example.com:8080', 'span2'),
+      field('Send a test to this user key', testKey, null, 'span2')),
+    h('div', { class: 'form-actions' }, save, test),
+    out,
+    h('div', { class: 'hint' }, q ? `Monthly quota: ${q.remaining} of ${q.limit} messages left, renewed ${fmt(q.reset)}. ` : 'The monthly quota is shown after a test or the first message. ',
+      'Every recipient counts as one message. Texts longer than 1024 characters are shortened.'),
+    h('h3', {}, 'Users with a key'),
+    po.users.length ? table(['User', 'Forwarding', 'Key stored', ''], po.users.map(u => h('tr', {},
+      h('td', {}, u.upn),
+      h('td', {}, u.error ? st('rejected', u.error) : u.forward ? st('approved', 'on') : st('offline', 'off')),
+      h('td', { class: 'nowrap' }, fmt(u.since)),
+      h('td', {}, rowMenu([['Remove key', async () => {
+        if (!await ask(`Remove the Pushover key of ${u.upn}? The user can enter it again in the client.`, 'Remove', 'danger')) return;
+        await api('DELETE', '/settings/pushover/users?upn=' + encodeURIComponent(u.upn)); toast('Removed'); route();
+      }, 'danger']]))))) : h('div', { class: 'empty' }, 'No user has stored a key yet.'));
+}
 
 /**
  * Daily statistics mail: settings, preview, send now.

@@ -18,7 +18,7 @@ Contents
 6. [DNS discovery of the server](#6-dns-discovery-of-the-server)
 7. [Client self update, alarm sound and release signatures](#7-client-self-update-alarm-sound-and-release-signatures)
 8. [Web admin](#8-web-admin)
-9. [Support mail and daily report](#9-support-mail-and-daily-report)
+9. [Support mail, daily report and Pushover](#9-support-mail-daily-report-and-pushover)
 10. [Storage](#10-storage)
 11. [Configuration and logging](#11-configuration-and-logging)
 12. [Security considerations and known limits](#12-security-considerations-and-known-limits)
@@ -443,7 +443,7 @@ administrator` or `a Client is not allowed to <what>`.
 |---|---|---|---|---|
 | `register` | C, S -> Srv, **only in `SealedWithKey`** | client: after every (re)connect and after `UnknownKey`; mrsend: before every command | `kind` (`client`/`sender`), `identity` (UPN or sender name), `machine` (FQDN), `osUser` (`DOMAIN\user`), `instanceId` (24 hex, random per client start; mrsend: new per run), `port` (client's UDP port; mrsend 0), `addresses` (client's local IPs), `version` (program version), `silencedUntil` (ms, end of *Silence for …*, 0 = none; since 1.5.14) | `status`; `ack ok:false "identity missing"` if the identity is empty; no answer if 5000 registrations are pending. A `register` in a `Sealed` packet is ignored, any other message in a `SealedWithKey` packet too. |
 | `heartbeat` | C -> Srv | every `heartbeatSeconds` (default 25), and at once when the user starts or ends a silence | `instanceId`, `port`, `addresses`, `silencedUntil` (as in `register`) | `status` (for every status) |
-| `status` | Srv -> C, S | answer to `register` / `heartbeat` | `status` (`pending`/`approved`/`rejected`), `text` (shown to the user for pending/rejected), `heartbeatSeconds`, `soundHash` (SHA-256 hex of the alarm sound), `soundSize` (bytes), `soundExt` (`wav`/`mp3`), `serverTime` (ms), and for approved clients only: `sendRights` (hash of the user's send rights, absent = may not send), `updateVersion`, `updateHash` (SHA-256 hex), `updateSize` (bytes), `updateSignature` (Base64 release signature), `supportMail` (hash of the support mail settings, absent = none), `updateSpreadSeconds` (`clientUpdateSpreadMinutes x 60`, 0 if no update), `endSilence` (true: an administrator ended this client's silence - repeated until the client reports `silencedUntil` 0; also sent unsolicited, the only unsolicited use of `status`) | - |
+| `status` | Srv -> C, S | answer to `register` / `heartbeat` | `status` (`pending`/`approved`/`rejected`), `text` (shown to the user for pending/rejected), `heartbeatSeconds`, `soundHash` (SHA-256 hex of the alarm sound), `soundSize` (bytes), `soundExt` (`wav`/`mp3`), `serverTime` (ms), and for approved clients only: `sendRights` (hash of the user's send rights, absent = may not send), `updateVersion`, `updateHash` (SHA-256 hex), `updateSize` (bytes), `updateSignature` (Base64 release signature), `supportMail` (hash of the support mail settings, absent = none), `pushover` (stamp of the user's Pushover settings, absent = not offered), `updateSpreadSeconds` (`clientUpdateSpreadMinutes x 60`, 0 if no update), `endSilence` (true: an administrator ended this client's silence - repeated until the client reports `silencedUntil` 0; also sent unsolicited, the only unsolicited use of `status`) | - |
 | `bye` | C -> Srv | client exits while online | `instanceId` | `ack` (always ok; the session is set offline only if it belongs to the sending key) |
 | `deliver` | Srv -> C (unsolicited) | delivery engine, repeated until `received` | `msgId` (16 hex), `from` (sender label, or sender name / UPN / `web:<account>`), `title` (optional), `text`, `format` (`markup`/`plain`), `severity` (`Low`/`Medium`/`High`/`Critical`), `timeoutSeconds` (display time, 0 = until confirmed), `sentAt` (ms, creation time on the server), `recipient` (UPN the message was resolved to) | client answers with a separate `received` request |
 | `received` | C -> Srv | on every `deliver` (also duplicates) | `msgId`, `instanceId` | `ack` (approved clients; ignored unless the session belongs to the key) |
@@ -462,6 +462,9 @@ administrator` or `a Client is not allowed to <what>`.
 | `rights` | Srv -> C | answer | `canSend`, `hash`, `groups`: list of `{name, members: [UPN]}`; paged: only the entries of the page (about 700 bytes of names, a group may continue on the next page) and `next` (offset of the next page, 0 = last) | - |
 | `supportMailGet` | C -> Srv (approved clients) | `status.supportMail` differs from the stored hash | none | `supportMail` |
 | `supportMail` | Srv -> C | answer | `settings` (`{host, port, security, user, password, from, to}`, absent = none set), `hash` | - |
+| `pushoverGet` | C -> Srv (approved clients, since 1.6.0) | `status.pushover` differs from the known stamp | none | `pushover` |
+| `pushoverSet` | C -> Srv (approved clients, since 1.6.0) | the user changes the Pushover settings | `key` (new key, `""` = delete, absent = keep), `forward` (absent = keep), `test` (send a test message) | `pushover`, after up to 15 s (the server asks pushover.net first) |
+| `pushover` | Srv -> C | answer | `ok`, `error`, `keyHint` (last 4 characters, absent = no key), `forward`, `keyProblem`, `hash` | - |
 
 Any other message type sent to the server (for example a `deliver` from a client) is answered with
 `ack ok:false`.
@@ -947,6 +950,9 @@ All endpoints are under `/api`, JSON with camelCase names; errors are `{"error":
 | `GET /settings/inactive?days=`, `PUT /settings/inactive` | candidates for deletion / set `inactiveClientDays` in `server.json` and delete at once (audited) |
 | `GET`, `PUT`, `DELETE /settings/supportmail` | support mail account (the password is never returned, only `hasPassword`; an empty password keeps the saved one) |
 | `POST /settings/supportmail/test` | sends a test mail with a zipped test log from the server (form values, not saved; 40 s timeout) |
+| `GET`, `PUT /settings/pushover` | Pushover: enabled, `includeText`, proxy, problem, quota, users with a key (token and keys are never returned; an empty token keeps the saved one) |
+| `POST /settings/pushover/test` | checks connection and token with the form values; with `userKey` also sends a test message |
+| `DELETE /settings/pushover/users?upn=` | removes a user's key (audited) |
 | `GET`, `PUT /settings/report` | daily report: enabled, time `HH:mm`, recipients, last sent / attempt / error |
 | `GET /report/preview?hours=`, `POST /report/send` | build (1 to 168 h, default 24) / send a report now |
 | `GET /config`, `PUT /config` | read / save `server.json` text (validated with `ServerConfig.Load` in a temp folder; refused if `web.port` would be 0 or `web.admins` would lock out the caller; `.bak`; `apply: true` restarts the server after 1 s) |
@@ -986,7 +992,7 @@ logged as warnings. The daily report lists these lines in the section *Web admin
 
 ---
 
-## 9. Support mail and daily report
+## 9. Support mail, daily report and Pushover
 
 ### 9.1 Support mail ("Send logfile to support")
 
@@ -1028,6 +1034,20 @@ logged as warnings. The daily report lists these lines in the section *Web admin
 
 ---
 
+### 9.3 Pushover (`Pushover.cs`)
+
+- `RouterServer.Submit` calls `PushoverService.Enqueue`: one `pushes` row per recipient who forwards and has an
+  approved client. `RunAsync` sends them in order, one request at a time (15 s timeout), independent of the popups.
+- **Whole queue pauses** (nothing is lost): not reachable or HTTP 5xx 10 s up to 5 min, HTTP 429 (quota) or token
+  refused 15 min; saving the settings ends the pause. **Only the push fails**: other HTTP 4xx. `user` invalid also marks
+  the user's key (`Error`), so it is not used again: many bad requests get the server's address blocked by Pushover.
+- **Given up** when the message has expired (at least 1 h after sending); **skipped** when forwarding was switched off
+  meanwhile or, after more than a minute, the message is already confirmed.
+- A timeout after Pushover has accepted the message leads to a second push (no idempotency key in their API).
+- `pushoverSet` runs outside the packet loop; repeated packets are dropped by the replay guard until the answer is
+  sent. Key checks and tests are limited to 10 per user in 10 minutes.
+- Redirects are not followed, so token and keys go to `api.pushover.net` only.
+
 ## 10. Storage
 
 ### 10.1 Server data folder
@@ -1048,6 +1068,7 @@ Administrators and SYSTEM (inheritance removed) when run as administrator.
 | `update\MessageRouter.exe` + `.sig` | `client-update set`, `install-server.ps1`, admin | client update (folder configurable: `clientUpdateFolder`) |
 | `web-cert.bin` | web admin | self-signed certificate (PFX, DPAPI machine) |
 | `support-mail.dat` | web admin | support mail account, DPAPI machine |
+| `pushover.dat` | web admin, clients | Pushover settings and user keys, DPAPI machine (entropy `MessageRouter pushover v1`); an unreadable file is kept as `pushover.dat.bad` |
 | `monitoring.dat` | web admin | monitoring token, DPAPI machine (entropy `MessageRouter monitoring token v1`) |
 | `report.json` | web admin, report service | daily report settings and state |
 | `firewall.txt` | firewall sync | names of the firewall rules created (`Message Router (UDP <port>)`, `Message Router web admin (TCP <port>)`) |
@@ -1140,6 +1161,19 @@ Primary key `(message_id, upn)`, index `ix_recipients_state (state)`.
 | `close_reason` | TEXT | `confirmed`, `timeout`, `dismissed`, `silenced` |
 
 Primary key `(message_id, instance_id)`.
+
+**`pushes`** - one row per message and user forwarded to Pushover (since 1.6.0)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `message_id` | TEXT FK -> messages ON DELETE CASCADE | |
+| `upn` | TEXT | user (lower case) |
+| `state` | TEXT | `pending`, `sent`, `failed`, `skipped` |
+| `attempts` | INTEGER | server errors of Pushover so far (given up after 10) |
+| `done_at` | INTEGER | sent or given up |
+| `error` | TEXT | reason for `failed` / `skipped` |
+
+Primary key `(message_id, upn)`, index `ix_pushes_state (state)`.
 
 ### 10.3 Client data folder
 
