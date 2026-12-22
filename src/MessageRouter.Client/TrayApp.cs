@@ -123,9 +123,10 @@ internal sealed class TrayApp : ApplicationContext
         }
 
         _tray = new NotifyIcon { Icon = Art.TrayIcon(ConnState.Connecting, 0), Text = "Message Router", Visible = true, ContextMenuStrip = menu };
-        _tray.DoubleClick += (_, _) => { _leftClickTimer.Stop(); ShowHistory(); };
-        // left click opens the menu too (right click does that by itself)
-        _tray.MouseUp += (_, a) => { if (a.Button == MouseButtons.Left) { _leftClickTimer.Stop(); _leftClickTimer.Start(); } };
+        _tray.MouseDoubleClick += (_, a) => { if (a.Button == MouseButtons.Left) { _leftClickTimer.Stop(); ShowHistory(); } };
+        // left click opens the menu too (right click does that by itself). MouseClick, not MouseUp: MouseUp also comes
+        // after the second click of a double click and would open the menu on top of the history
+        _tray.MouseClick += (_, a) => { if (a.Button == MouseButtons.Left) { _leftClickTimer.Stop(); _leftClickTimer.Start(); } };
         _leftClickTimer.Tick += (_, _) => { _leftClickTimer.Stop(); ShowTrayMenu(); };
         _silenceTimer.Tick += (_, _) => { if (_silence.Until > 0 && !_silence.IsActive(Protocol.Now)) EndSilence(byUser: false); };
         _silenceTimer.Start();
@@ -409,7 +410,13 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>Opens the message history (single instance; menu item or double click on the tray icon).</summary>
     private void ShowHistory()
     {
-        if (_history is { IsDisposed: false }) { _history.Activate(); return; }
+        if (_history is { IsDisposed: false })
+        {
+            // Activate alone does not bring back a minimized window
+            if (_history.WindowState == FormWindowState.Minimized) _history.WindowState = FormWindowState.Normal;
+            _history.Activate();
+            return;
+        }
         _history = new HistoryForm(_store, _cfg.FontSize);
         _history.Show();
     }

@@ -115,6 +115,8 @@ public sealed class ReportTests : IDisposable
     [Fact]
     public async Task ScheduledOnceADayAndRetriedAfterAFailure()
     {
+        // not the fixed day of the log lines: Configure drops a last report older than 7 days by the real clock
+        var Day = DateTime.Today;
         var (svc, _, server) = Setup();
         Assert.False(svc.IsDue(Day.AddHours(8)));                     // off
         svc.Configure(true, "07:00", null);
