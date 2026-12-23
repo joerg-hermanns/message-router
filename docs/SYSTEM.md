@@ -123,6 +123,13 @@ Service installation (`ServiceControl.Run("install")`): `sc create MessageRouter
 (every time, silently), then `send` / `query`, optionally poll `query` every 1.5 s for `--wait` seconds, exit with a
 code (0 ok, 1 usage, 2 error, 3 not approved, 4 not delivered in time).
 
+`mrsend prtg` (`Prtg.cs`, since 1.6.2; guide: [PRTG.md](PRTG.md)) is `send` for the *Execute Program* notification of PRTG.
+PRTG inserts sensor values into the command line, and quotes in them would break the normal argument splitting. The
+command therefore parses the raw command line (`GetCommandLineW`): a value reaches up to the next known option, `--message`
+takes the whole rest, an unknown option before it is an error. `Prtg.Compose` builds title, escaped markup text, severity
+and display time from the status (English and German names). Unresolved placeholders (`%device`, the test button of
+PRTG) give a fixed test text. The protocol is unchanged.
+
 ### 1.5 Data folders (summary)
 
 | Program | Folder | Details |
@@ -1200,7 +1207,7 @@ value `MessageRouter` (autostart).
 `mrsend.json` next to the EXE (`server`, `port`, `serverFingerprint`, `name`, `dataDir`); data folder
 `%LOCALAPPDATA%\MessageRouter\sender` of the running account (or `dataDir`, environment variables expanded) with
 `sender.key` (DPAPI user) and `server.pin`. A service account or scheduled task therefore has its own key and needs
-its own approval.
+its own approval. `mrsend prtg` also writes `mrsend.log` there (or `--log FILE`, for every command): 1 MB, two old files.
 
 ---
 

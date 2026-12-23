@@ -9,6 +9,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using MessageRouter.Send;
 using MessageRouter.Shared;
 
 // UTF-8 without BOM, so piped output (message ID with --quiet) is clean for the calling script
@@ -35,6 +36,10 @@ internal static class Sender
                       "from": "…", "format": "plain|markup", "wait": 30, "waitConfirm": false }
                     [--wait seconds]         wait until the message has been delivered to all recipients
                     [--wait-confirm]         with --wait: wait for the confirmation instead of delivery
+        mrsend prtg --to <UPN|@group>[,…] --status "%laststatus" --device "%device" --sensor "%shortname" … --message "%message"
+                                             alarm of PRTG Network Monitor (notification "Execute Program"): title, text and
+                                             severity are built from the values. --message must be last. Guide:
+                                             https://github.com/joerg-hermanns/message-router/blob/main/docs/PRTG.md
         mrsend status <message ID>           delivery status per recipient and client
         mrsend register                      register with the server (then on the server: MessageRouterServer approve <ID>)
         mrsend info                          identity, key, server
@@ -42,7 +47,7 @@ internal static class Sender
                                              write settings to mrsend.json next to the EXE (for software deployment;
                                              needs write access to the program folder). --fingerprint none removes it.
 
-        General: --server NAME[:PORT]  --port N  --fingerprint FP  --name SENDERNAME  --data FOLDER  --quiet
+        General: --server NAME[:PORT]  --port N  --fingerprint FP  --name SENDERNAME  --data FOLDER  --log FILE  --quiet
         --timeout 0 = show until the user confirms. Text: **bold** *italic* __underline__ # heading - list [red]…[/red]
         Settings can also go in mrsend.json next to the EXE: { "server": "…", "port": 47800, "name": "…", "serverFingerprint": "…" }
 
@@ -51,6 +56,8 @@ internal static class Sender
 
     /// <summary>--quiet: no informational output; "send" then prints only the message ID.</summary>
     private static bool _quiet;
+    /// <summary>--log FILE (always on for "prtg"): results and errors, for callers that do not show the output.</summary>
+    private static ILog _log = NullLog.Instance;
 
     /// <summary>Parses the command and runs it.</summary>
     /// <param name="argv">Command line: command word first, then options.</param>
@@ -58,6 +65,17 @@ internal static class Sender
     public static async Task<int> Run(string[] argv)
     {
         var a = new Args(argv);
+        if (a.Command == "prtg")
+        {
+            try { a = FromPrtg(Prtg.Parse(Prtg.RawCommandLine())); }
+            catch (FormatException ex)
+            {
+                // the settings are not known to be right here, but the log is the only place an administrator can see it
+                _log = LogFor(new Args([]), Config(new Args([])), always: true);
+                Err($"Error: prtg: {ex.Message}");
+                return ExitUsage;
+            }
+        }
         if (a.Command is null or "help" or "-h" or "--help" or "/?") { Console.WriteLine(Usage); return a.Command is null ? ExitUsage : ExitOk; }
         if (a.Command is "version" or "--version") { Console.WriteLine($"mrsend {AppInfo.Version}"); return ExitOk; }
         _quiet = a.Flag("--quiet");
@@ -66,6 +84,7 @@ internal static class Sender
             // configure only writes mrsend.json - it needs neither a key nor the server
             if (a.Command == "configure") return Configure(a);
             var cfg = Config(a);
+            _log = LogFor(a, cfg, always: a.Flag(PrtgFlag));
             Directory.CreateDirectory(cfg.DataDir);
             using var key = KeyPair.LoadOrCreate(Path.Combine(cfg.DataDir, "sender.key"), DataProtectionScope.CurrentUser, out bool created);
             if (created) Info($"New sender key created ({cfg.DataDir}).");
@@ -90,6 +109,7 @@ internal static class Sender
                 }
 
                 case "send":
+                    if (a.Flag(PrtgFlag)) _log.Info($"PRTG alarm to {string.Join(", ", a.Values("--to"))}: {a.Value("--title")}");
                     return await Send(a, cfg, key);
 
                 case "status":
@@ -98,7 +118,7 @@ internal static class Sender
                     using var link = await Connect(cfg, key);
                     if (await Register(link, cfg, key, silent: true) != RegStatus.Approved) return ExitNotApproved;
                     var q = await link.RequestAsync<QueryResultMsg>(new QueryMsg { MsgId = id });
-                    if (!q.Ok) { Console.Error.WriteLine(q.Error); return ExitError; }
+                    if (!q.Ok) { Err(q.Error); return ExitError; }
                     PrintStatus(q);
                     return ExitOk;
                 }
@@ -107,17 +127,17 @@ internal static class Sender
                     throw new UsageException($"unknown command '{a.Command}'");
             }
         }
-        catch (UsageException ex) { Console.Error.WriteLine($"Error: {ex.Message}\n\n{Usage}"); return ExitUsage; }
+        catch (UsageException ex) { Err($"Error: {ex.Message}"); Console.Error.WriteLine($"\n{Usage}"); return ExitUsage; }
         catch (ServerKeyMismatchException ex)
         {
-            Console.Error.WriteLine($"Error: {ex.Message}\nIf the server was set up again: pass --fingerprint or delete the file server.pin in the data folder.");
+            Err($"Error: {ex.Message}\nIf the server was set up again: pass --fingerprint or delete the file server.pin in the data folder.");
             return ExitError;
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or System.Net.Sockets.SocketException or ServerErrorException
                                        or CryptographicException or UnauthorizedAccessException or InvalidDataException
                                        or PacketTooLargeException)
         {
-            Console.Error.WriteLine($"Error: {ex.Message}");
+            Err($"Error: {ex.Message}");
             return ExitError;
         }
     }
@@ -181,7 +201,7 @@ internal static class Sender
             To = to, Title = a.Value("--title") is { Length: > 0 } t ? t : null, Text = text, Severity = sev,
             TimeoutSeconds = timeout, FromLabel = a.Value("--from"), Format = a.Flag("--plain") ? "plain" : "markup",
         });
-        if (!res.Ok) { Console.Error.WriteLine($"Error: {res.Error}"); return ExitError; }
+        if (!res.Ok) { Err($"Error: {res.Error}"); return ExitError; }
         Info($"Message {res.MsgId} sent to {res.Recipients.Count} user(s) ({res.OnlineClients} client(s) online).");
         if (res.UnknownUsers.Count > 0) Info($"Note: never signed in yet: {string.Join(", ", res.UnknownUsers)} – will be delivered as soon as they are online.");
         if (_quiet) Console.WriteLine(res.MsgId);
@@ -262,19 +282,47 @@ internal static class Sender
                 if (!silent) Info($"Sender '{cfg.Name}' is approved (ID {key.ShortId}).");
                 break;
             case RegStatus.Pending:
-                Console.Error.WriteLine($"Sender '{cfg.Name}' ({Identity.OsUser} on {Identity.Machine}) is waiting for approval.");
-                Console.Error.WriteLine($"On the server, as administrator: MessageRouterServer approve {key.ShortId}");
-                Console.Error.WriteLine($"Fingerprint for comparison: {key.Fingerprint}");
+                Err($"Sender '{cfg.Name}' ({Identity.OsUser} on {Identity.Machine}) is waiting for approval.");
+                Err($"On the server, as administrator: MessageRouterServer approve {key.ShortId}");
+                Err($"Fingerprint for comparison: {key.Fingerprint}");
                 break;
             default:
-                Console.Error.WriteLine($"Sender '{cfg.Name}' was rejected by the administrator (ID {key.ShortId}).");
+                Err($"Sender '{cfg.Name}' was rejected by the administrator (ID {key.ShortId}).");
                 break;
         }
         return st.Status;
     }
 
     /// <summary>Informational output, suppressed by --quiet.</summary>
-    private static void Info(string s) { if (!_quiet) Console.WriteLine(s); }
+    private static void Info(string s) { if (!_quiet) Console.WriteLine(s); _log.Info(s); }
+
+    /// <summary>Error output (stderr and log).</summary>
+    private static void Err(string? s) { Console.Error.WriteLine(s); _log.Error((s ?? "").Replace("\n", " ")); }
+
+    /// <summary>The log file: --log, else for "prtg" mrsend.log in the data folder, else none.</summary>
+    private static ILog LogFor(Args a, SenderConfig cfg, bool always) =>
+        a.Value("--log") is { Length: > 0 } f ? new FileLog(Path.GetFullPath(Environment.ExpandEnvironmentVariables(f)), maxBytes: 1024 * 1024, keep: 2)
+        : always ? new FileLog(Path.Combine(cfg.DataDir, "mrsend.log"), maxBytes: 1024 * 1024, keep: 2) : NullLog.Instance;
+
+    // ------------------------------------------------------------------------------------------ PRTG
+    /// <summary>Internal marker: the arguments come from "mrsend prtg".</summary>
+    private const string PrtgFlag = "--from-prtg";
+
+    /// <summary>Turns the values of a "prtg" call into the arguments of "send".</summary>
+    private static Args FromPrtg(Dictionary<string, string> v)
+    {
+        var alarm = Prtg.Compose(v);
+        var a = new Args(["send"]);
+        a.AddFlag(PrtgFlag);
+        foreach (var o in new[] { "to", "server", "port", "fingerprint", "name", "data", "log" })
+            if (v.TryGetValue(o, out var s)) a.Add("--" + o, s);
+        a.Add("--from", v.GetValueOrDefault("from") is { Length: > 0 } f ? f : "PRTG");
+        a.Add("--title", alarm.Title);
+        a.Add("--text-raw", alarm.Text);
+        a.Add("--severity", v.GetValueOrDefault("severity") is { Length: > 0 } sev ? sev : alarm.Severity.ToString());
+        a.Add("--timeout", v.GetValueOrDefault("timeout") is { Length: > 0 } t ? t : alarm.TimeoutSeconds.ToString());
+        return a;
+    }
 
     // ------------------------------------------------------------------------------------------ config
     /// <summary>"configure": validates the given settings and writes them into mrsend.json next to the EXE (other keys stay).</summary>
@@ -305,7 +353,7 @@ internal static class Sender
         try { JsonConfig.Update(file, values); }
         catch (UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"Error: no write access to {file} – run as administrator.");
+            Err($"Error: no write access to {file} – run as administrator.");
             return ExitError;
         }
         Info($"Configuration written: {file}");
@@ -353,7 +401,7 @@ internal static class Sender
         public string? Command => _a.FirstOrDefault();
         public Args(string[] a) { _a = [.. a]; }
         /// <summary>Options without a value; every other "--option" takes the next argument as its value.</summary>
-        private static readonly HashSet<string> Flags = ["--quiet", "--plain", "--wait-confirm", "--help", "--version"];
+        private static readonly HashSet<string> Flags = ["--quiet", "--plain", "--wait-confirm", "--help", "--version", PrtgFlag];
         /// <summary>
         /// i-th positional argument (index 0 = the command): an argument that is neither an option nor the value
         /// of one, so "status --server host ID" and "status ID --server host" both give ID as Positional(1).

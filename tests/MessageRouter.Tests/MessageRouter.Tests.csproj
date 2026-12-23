@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MessageRouter.Shared\MessageRouter.Shared.csproj" />
     <ProjectReference Include="..\..\src\MessageRouter.Server\MessageRouter.Server.csproj" />
+    <ProjectReference Include="..\..\src\MessageRouter.Send\MessageRouter.Send.csproj" />
     <ProjectReference Include="..\..\src\MessageRouter.Client\MessageRouter.Client.csproj" />
   </ItemGroup>
 </Project>

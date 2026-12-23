@@ -13,6 +13,7 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MessageRouter.Tests" />
     <ProjectReference Include="..\MessageRouter.Shared\MessageRouter.Shared.csproj" />
   </ItemGroup>
 </Project>

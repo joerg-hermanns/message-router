@@ -1,0 +1,85 @@
+using MessageRouter.Send;
+using MessageRouter.Shared;
+using Xunit;
+
+namespace MessageRouter.Tests;
+
+/// <summary>"mrsend prtg": raw command lines as PRTG builds them from its placeholders.</summary>
+public sealed class PrtgTests
+{
+    private const string Exe = @"""C:\Program Files (x86)\PRTG Network Monitor\Notifications\EXE\mrsend.exe"" prtg ";
+
+    private static Prtg.Alarm Alarm(string args) => Prtg.Compose(Prtg.Parse(Exe + args));
+
+    [Theory]
+    [InlineData("""--message "disk "C:" is full" """, "disk \"C:\" is full")]            // quotes of the sensor message
+    [InlineData("""--message "disk \"C:\" is full" """, "disk \"C:\" is full")]          // already escaped by the caller
+    [InlineData("""--message "folder C:\new\temp\" """, @"folder C:\new\temp\")]           // no line break from \n, no escaped quote
+    [InlineData("""--message "a --to b --unknown c" """, "a --to b --unknown c")]          // options inside the message
+    [InlineData("""--message "" """, "")]
+    [InlineData("--message no quotes", "no quotes")]
+    public void MessageIsTakenLiterally(string args, string expected)
+    {
+        var v = Prtg.Parse(Exe + """--to @it --device "SRV "A"" """ + args);
+        Assert.Equal(("@it", "SRV \"A\"", expected), (v["to"], v["device"], v["message"]));
+    }
+
+    [Fact]
+    public void ATypoIsAnErrorAndNotPartOfAnotherValue()
+    {
+        Assert.Contains("--sensr", Assert.Throws<FormatException>(() => Prtg.Parse(Exe + """--to @it --sensr "x" --message "y" """)).Message);
+        Assert.Throws<FormatException>(() => Prtg.Parse(Exe));
+    }
+
+    [Theory]
+    [InlineData("Down", "DOWN", Severity.High, 0)]
+    [InlineData("Down (Acknowledged)", "DOWN (ACKNOWLEDGED)", Severity.Low, 0)]
+    [InlineData("Down ended (now: Up)", "UP", Severity.Low, 300)]
+    [InlineData("Up", "UP", Severity.Low, 300)]
+    [InlineData("Warning", "WARNING", Severity.Medium, 0)]
+    [InlineData("Unusual", "UNUSUAL", Severity.Medium, 0)]
+    [InlineData("Fehler", "FEHLER", Severity.High, 0)]
+    [InlineData("Warnung", "WARNUNG", Severity.Medium, 0)]
+    [InlineData("OK", "OK", Severity.Low, 300)]
+    [InlineData("Something new", "SOMETHING NEW", Severity.Medium, 0)]
+    public void StatusGivesTitleSeverityAndDisplayTime(string status, string title, Severity sev, int timeout)
+    {
+        var a = Alarm($"""--to @it --status "{status}" --device "SRV1" --sensor "Ping" --message "x" """);
+        Assert.Equal(($"{title}: SRV1 - Ping", sev, timeout), (a.Title, a.Severity, a.TimeoutSeconds));
+    }
+
+    [Fact]
+    public void TextShowsTheValuesLiterally()
+    {
+        var a = Alarm("""
+            --to @it --status "Down" --device "SRV_1" --host "10.0.0.1" --sensor "Disk *C*" --group "" --value "0 %" --down "5 m" --since "%since" --link "https://prtg/sensor.htm?id=1_2_3" --message "[red]a_b_c \\srv\x  100 % **"
+            """);
+        Assert.Equal("""
+            Down for 5 m
+            Device: SRV_1 (10.0.0.1)
+            Sensor: Disk *C*
+            Value: 0 %
+
+            [red]a_b_c \\srv\x  100 % **
+
+            https://prtg/sensor.htm?id=1_2_3
+            """.Replace("\r\n", "\n"), Markup.ToPlain(a.Text));
+        Assert.StartsWith("[red]**Down**[/red]", a.Text);
+    }
+
+    /// <summary>The test button of PRTG sends the placeholders unresolved.</summary>
+    [Fact]
+    public void TestNotificationIsRecognized()
+    {
+        var a = Alarm("""--to @it --status "%laststatus" --device "%device" --sensor "%shortname" --message "%message" """);
+        Assert.Equal("PRTG test notification", a.Title);
+        Assert.DoesNotContain("%", a.Text);
+    }
+
+    [Fact]
+    public void LongMessagesAreCutAndAnEmptyCallStillGivesAText()
+    {
+        Assert.InRange(Alarm("--to @it --message " + new string('x', 20000)).Text.Length, Prtg.MaxMessage, Prtg.MaxMessage + 10);
+        Assert.Equal("PRTG alarm", Alarm("--to @it").Text);
+    }
+}

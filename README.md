@@ -22,11 +22,12 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Pushover](#forwarding-to-pushover) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarms from PRTG](docs/PRTG.md) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Pushover](#forwarding-to-pushover) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 How it works inside – architecture, trust model, the UDP protocol byte by byte, delivery engine, storage and
-known limits – is described in the **[system documentation](docs/SYSTEM.md)**.
+known limits – is described in the **[system documentation](docs/SYSTEM.md)**. How PRTG Network Monitor sends its alarms
+as pop-up and push message is described step by step in **[Alarms from PRTG](docs/PRTG.md)**.
 
 ## Components
 
@@ -37,7 +38,7 @@ known limits – is described in the **[system documentation](docs/SYSTEM.md)**.
 | `MessageRouter.exe.sig` | release signature of the client – clients only install a signed update ([Client update](#client-update)) |
 | `install-server.ps1` | installs / updates / removes the server as Windows service |
 | `install-client.cmd` / `.ps1` / `.json` | installs / updates the client for the logged-on user (no administrator rights) |
-| `mrsend.exe` | sends messages (command line, for scripts and MailRouter Executor) |
+| `mrsend.exe` | sends messages (command line, for scripts, MailRouter Executor and [PRTG](docs/PRTG.md)) |
 | `send-popup.ps1` | script for MailRouter Executor: turns a mail into a pop-up message |
 | `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
 
@@ -530,6 +531,7 @@ mrsend status 8d3c32d3cfa13f1f                     # state per recipient and cli
 | `--plain` | text without formatting |
 | `--wait N` / `--wait-confirm` | wait up to N seconds until all recipients received (or confirmed) it – exit code 4 if not |
 | `--server`, `--port`, `--fingerprint`, `--name`, `--data`, `--quiet` | connection, sender name, key folder; `--quiet` prints only the message id |
+| `--log FILE` | also write results and errors to this file (plain ASCII, at most 1 MB plus two old files) |
 
 `--message-file` takes `{"to": ["@it"], "title": "…", "text": "Zeile 1\nZeile 2", "severity": "HIGH", "timeout": 0,
 "from": "…", "format": "plain|markup", "wait": 30, "waitConfirm": false}`.
@@ -624,6 +626,19 @@ line arguments. It looks for `mrsend.exe` via `-MrSend`, `%MR_SEND%`, next to th
 powershell -NoProfile -ExecutionPolicy Bypass -File .\send-popup.ps1 -To max@hego.de -Title "Test" -Text "Zeile 1`nZeile 2"
 ```
 
+## Alarms from PRTG
+
+`mrsend prtg` is made for the notification *Execute Program* of PRTG Network Monitor: a sensor that goes down becomes a
+pop-up and, with [Pushover](#forwarding-to-pushover), a push message on the phone. Title, text and severity come from the
+status of the sensor, and any characters in the sensor message are safe.
+
+```
+prtg --to "@it" --status "%laststatus" --device "%device" --sensor "%shortname" --link "%linksensor" --message "%message"
+```
+
+**[Step-by-step guide: alarms from PRTG](docs/PRTG.md)** – installation on the PRTG server, notification template, approval,
+triggers, phone, all options and troubleshooting.
+
 ## Alarm sound
 
 CRITICAL messages play an alarm sound in a loop while the pop-up is open. The sound is kept on the server:
@@ -714,6 +729,8 @@ once (to the recipients in the form, else the configured ones). A failed schedul
 the log level (`logging.level`) above `INFO` they are missing (the report says so), and only as far back as the kept log files reach.
 
 ## Monitoring with PRTG
+
+This is about PRTG watching the Message Router server. For alarms *from* PRTG as messages see [Alarms from PRTG](docs/PRTG.md).
 
 Under *Settings → Monitoring (PRTG)*. The server delivers its state and figures in the PRTG format, fetched over
 the web admin port by the PRTG sensor **HTTP Data Advanced**:
@@ -928,6 +945,7 @@ are written as `-` and `"`, other characters (emoji, other scripts) as `?`.
 | tray: *server … unreachable* | DNS name (`nslookup messagerouter`), UDP 47800 blocked between client and server, service not running (`service status`, `server.log`) |
 | tray: *waiting for approval* | `MessageRouterServer clients pending` → `approve <ID>` |
 | tray: *Server key mismatch* | the server was set up anew (new key) – or someone else answers. If expected: client `--reset-server-key` or set `serverFingerprint` |
+| alarms from PRTG do not arrive | see the [PRTG guide](docs/PRTG.md#troubleshooting) |
 | `mrsend` exit 3 | sender not approved yet (ID in the output) |
 | `mrsend` exit 2, *clock differs* in `server.log` | clocks differ by more than 10 minutes |
 | message stays *open* (`show`) | the user is not online – it is delivered when they log on (within `offlineQueueHours`) |
