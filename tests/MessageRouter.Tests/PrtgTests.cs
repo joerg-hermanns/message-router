@@ -34,7 +34,15 @@ public sealed class PrtgTests
     [Theory]
     [InlineData("Down", "DOWN", Severity.High, 0)]
     [InlineData("Down (Acknowledged)", "DOWN (ACKNOWLEDGED)", Severity.Low, 0)]
-    [InlineData("Down ended (now: Up)", "UP", Severity.Low, 300)]
+    [InlineData("Down ended (now: Up)", "DOWN ENDED (now: Up)", Severity.Low, 300)]
+    [InlineData("Down ended (now: Warning)", "DOWN ENDED (now: Warning)", Severity.Medium, 0)]
+    [InlineData("Warning ended (now: Up)", "WARNING ENDED (now: Up)", Severity.Low, 300)]
+    [InlineData("Down ended now: Up", "DOWN ENDED (now: Up)", Severity.Low, 300)]
+    [InlineData("Down ended", "DOWN ENDED", Severity.Low, 300)]
+    [InlineData("Fehler beendet (jetzt: OK)", "FEHLER BEENDET (now: OK)", Severity.Low, 300)]
+    [InlineData("Warning ended (now: Down)", "DOWN", Severity.High, 0)]                      // got worse: an alarm
+    [InlineData("Up ended (now: Warning)", "WARNING", Severity.Medium, 0)]
+    [InlineData("Down ended (now: Down (Acknowledged))", "DOWN (ACKNOWLEDGED)", Severity.Low, 0)]
     [InlineData("Up", "UP", Severity.Low, 300)]
     [InlineData("Warning", "WARNING", Severity.Medium, 0)]
     [InlineData("Unusual", "UNUSUAL", Severity.Medium, 0)]
@@ -46,6 +54,16 @@ public sealed class PrtgTests
     {
         var a = Alarm($"""--to @it --status "{status}" --device "SRV1" --sensor "Ping" --message "x" """);
         Assert.Equal(($"{title}: SRV1 - Ping", sev, timeout), (a.Title, a.Severity, a.TimeoutSeconds));
+    }
+
+    [Fact]
+    public void TheEndOfAProblemIsTheFirstLine()
+    {
+        var a = Alarm("""--to @it --severity CRITICAL --severity-ended LOW --status "Down ended (now: Warning)" --device "SRV1" --message "x" """);
+        Assert.StartsWith("[green]**Down ended**[/green] - now: [orange]**Warning**[/orange]\n", a.Text);
+        Assert.True(a.Ended);
+        Assert.True(Alarm("--to @it --status Up").Ended);
+        Assert.False(Alarm("--to @it --status Warning").Ended);
     }
 
     [Fact]
@@ -71,7 +89,7 @@ public sealed class PrtgTests
     [Fact]
     public void TestNotificationIsRecognized()
     {
-        var a = Alarm("""--to @it --status "%laststatus" --device "%device" --sensor "%shortname" --message "%message" """);
+        var a = Alarm("""--to @it --status "%status" --device "%device" --sensor "%shortname" --message "%message" """);
         Assert.Equal("PRTG test notification", a.Title);
         Assert.DoesNotContain("%", a.Text);
     }

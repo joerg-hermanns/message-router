@@ -17,7 +17,7 @@ internal static partial class Prtg
 {
     /// <summary>Everything a call can contain; --message is last and handled separately.</summary>
     private static readonly string[] Options =
-        ["to", "severity", "timeout", "from", "status", "device", "sensor", "host", "group", "value", "down", "since", "link",
+        ["to", "severity", "severity-ended", "timeout", "from", "status", "device", "sensor", "host", "group", "value", "down", "since", "link",
          "server", "port", "fingerprint", "name", "data", "log"];
 
     /// <summary>Longest sensor message passed on (characters); far below the limit of the server.</summary>
@@ -27,11 +27,13 @@ internal static partial class Prtg
     private static partial Regex CommandWord();
     [GeneratedRegex(@"(?<=\s)--message(?=\s|$)")]
     private static partial Regex MessageOption();
-    [GeneratedRegex(@"(?<=\s)--([a-z]+)(?=\s|$)")]
+    [GeneratedRegex(@"(?<=\s)--([a-z]+(?:-[a-z]+)*)(?=\s|$)")]
     private static partial Regex AnyOption();
-    /// <summary>"Down ended (now: Up)" of %status: the part that counts.</summary>
-    [GeneratedRegex(@"\b(?:now|jetzt):\s*([^)]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex NowPart();
+    /// <summary>"Down ended (now: Up)" of %status: group 1 what ended, group 2 the status now.</summary>
+    [GeneratedRegex(@"^(.+?)[\s(]+(?:now|jetzt)\s*:\s*(.+?)\)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex EndedPart();
+    [GeneratedRegex(@"\b(?:ended|beendet|endete)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex EndedWord();
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCommandLineW();
@@ -79,7 +81,8 @@ internal static partial class Prtg
 
     /// <summary>The finished message.</summary>
     /// <param name="TimeoutSeconds">Display time unless --timeout is given.</param>
-    public sealed record Alarm(string Title, string Text, Severity Severity, int TimeoutSeconds);
+    /// <param name="Ended">All-clear: a problem ended ("Down ended"), or the sensor is up.</param>
+    public sealed record Alarm(string Title, string Text, Severity Severity, int TimeoutSeconds, bool Ended = false);
 
     /// <summary>Builds the message from the values of <see cref="Parse"/>.</summary>
     public static Alarm Compose(IReadOnlyDictionary<string, string> v)
@@ -91,16 +94,30 @@ internal static partial class Prtg
 
         string Get(string name) => v.GetValueOrDefault(name) is { Length: > 0 } s && s[0] != '%' ? s : "";
         var status = Get("status");
-        if (NowPart().Match(status) is { Success: true } now) status = now.Groups[1].Value.Trim();
-        var (severity, color, timeout) = Rate(status);
+        // "Down ended (now: Warning)": the end of a problem must be visible, not only the new status. It is an all-clear
+        // only when a problem ended and the sensor is not down now ("Up ended (now: Warning)" is an alarm).
+        string? ended = null;
+        if (EndedPart().Match(status) is { Success: true } m)
+        {
+            var before = m.Groups[1].Value.Trim();
+            status = m.Groups[2].Value.Trim();
+            if (IsProblem(before) && !IsDown(status)) ended = EndedWord().IsMatch(before) ? before : $"{before} ended";
+        }
+        else if (EndedWord().IsMatch(status) && IsProblem(status)) (ended, status) = (status, "");
+        // "ended" without a new status counts like "Up"
+        var (severity, color, timeout) = Rate(ended != null && status.Length == 0 ? "Up" : status);
 
         var name = string.Join(" - ", new[] { Get("device"), Get("sensor") }.Where(x => x.Length > 0));
         if (name.Length == 0) name = "PRTG alarm";
-        var title = status.Length > 0 ? $"{status.ToUpperInvariant()}: {name}" : name;
+        var title = ended != null ? $"{ended.ToUpperInvariant()}{(status.Length > 0 ? $" (now: {status})" : "")}: {name}"
+                  : status.Length > 0 ? $"{status.ToUpperInvariant()}: {name}" : name;
 
         var text = new StringBuilder();
-        if (status.Length > 0)
-            text.Append(color is null ? $"**{Escape(status)}**" : $"[{color}]**{Escape(status)}**[/{color}]")
+        if (ended != null)
+            text.Append($"[green]**{Escape(ended)}**[/green]")
+                .Append(status.Length > 0 ? $" - now: [{color}]**{Escape(status)}**[/{color}]" : "").Append('\n');
+        else if (status.Length > 0)
+            text.Append($"[{color}]**{Escape(status)}**[/{color}]")
                 .Append(Get("down") is { Length: > 0 } d && color == "red" ? $" for {Escape(d)}" : "").Append('\n');
         void Line(string label, string value) { if (value.Length > 0) text.Append(label).Append(": ").Append(value).Append('\n'); }
         var host = Get("host");
@@ -115,21 +132,26 @@ internal static partial class Prtg
         if (message.Length > MaxMessage) message = message[..MaxMessage] + " ...";
         if (message.Length > 0) text.Append('\n').Append(Escape(message)).Append('\n');
         if (Get("link") is { Length: > 0 } link) text.Append('\n').Append(link);
-        return new(title, text.ToString().Trim() is { Length: > 0 } t ? t : name, severity, timeout);
+        return new(title, text.ToString().Trim() is { Length: > 0 } t ? t : name, severity, timeout, ended != null || color == "green");
     }
+
+    private static bool StartsWith(string status, params string[] words) =>
+        words.Any(w => status.StartsWith(w, StringComparison.OrdinalIgnoreCase));
+    /// <summary>Down, including "Down (Acknowledged)".</summary>
+    private static bool IsDown(string status) => StartsWith(status, "down", "fehler");
+    private static bool IsProblem(string status) => IsDown(status) || StartsWith(status, "warn", "unusual", "ungew");
 
     /// <summary>
     /// Severity, color and display time for a sensor status, in English or German (PRTG translates the value).
     /// Unknown words count as a warning.
     /// </summary>
-    private static (Severity Severity, string? Color, int Timeout) Rate(string status)
+    private static (Severity Severity, string Color, int Timeout) Rate(string status)
     {
         bool Has(params string[] words) => words.Any(w => status.Contains(w, StringComparison.OrdinalIgnoreCase));
-        bool Is(params string[] words) => words.Any(w => status.StartsWith(w, StringComparison.OrdinalIgnoreCase));
         if (Has("acknowledged", "best\u00e4tigt")) return (Severity.Low, "orange", 0);
-        if (Is("down", "fehler")) return (Severity.High, "red", 0);
-        if (Is("up", "ok")) return (Severity.Low, "green", 300);
-        if (Is("paused", "pausiert")) return (Severity.Low, "gray", 300);
+        if (IsDown(status)) return (Severity.High, "red", 0);
+        if (StartsWith(status, "up", "ok")) return (Severity.Low, "green", 300);
+        if (StartsWith(status, "paused", "pausiert")) return (Severity.Low, "gray", 300);
         return (Severity.Medium, "orange", 0);
     }
 

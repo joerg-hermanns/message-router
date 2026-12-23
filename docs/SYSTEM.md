@@ -127,7 +127,7 @@ code (0 ok, 1 usage, 2 error, 3 not approved, 4 not delivered in time).
 PRTG inserts sensor values into the command line, and quotes in them would break the normal argument splitting. The
 command therefore parses the raw command line (`GetCommandLineW`): a value reaches up to the next known option, `--message`
 takes the whole rest, an unknown option before it is an error. `Prtg.Compose` builds title, escaped markup text, severity
-and display time from the status (English and German names). Unresolved placeholders (`%device`, the test button of
+and display time from the status (English and German names); "Down ended (now: ...)" is shown as the end of the problem. Unresolved placeholders (`%device`, the test button of
 PRTG) give a fixed test text. The protocol is unchanged.
 
 ### 1.5 Data folders (summary)

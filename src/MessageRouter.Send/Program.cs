@@ -36,7 +36,7 @@ internal static class Sender
                       "from": "…", "format": "plain|markup", "wait": 30, "waitConfirm": false }
                     [--wait seconds]         wait until the message has been delivered to all recipients
                     [--wait-confirm]         with --wait: wait for the confirmation instead of delivery
-        mrsend prtg --to <UPN|@group>[,…] --status "%laststatus" --device "%device" --sensor "%shortname" … --message "%message"
+        mrsend prtg --to <UPN|@group>[,…] --status "%status" --device "%device" --sensor "%shortname" … --message "%message"
                                              alarm of PRTG Network Monitor (notification "Execute Program"): title, text and
                                              severity are built from the values. --message must be last. Guide:
                                              https://github.com/joerg-hermanns/message-router/blob/main/docs/PRTG.md
@@ -319,7 +319,9 @@ internal static class Sender
         a.Add("--from", v.GetValueOrDefault("from") is { Length: > 0 } f ? f : "PRTG");
         a.Add("--title", alarm.Title);
         a.Add("--text-raw", alarm.Text);
-        a.Add("--severity", v.GetValueOrDefault("severity") is { Length: > 0 } sev ? sev : alarm.Severity.ToString());
+        // --severity-ended keeps the all-clear of a template with a fixed severity from looking like an alarm
+        a.Add("--severity", alarm.Ended && v.GetValueOrDefault("severity-ended") is { Length: > 0 } end ? end
+                          : v.GetValueOrDefault("severity") is { Length: > 0 } sev ? sev : alarm.Severity.ToString());
         a.Add("--timeout", v.GetValueOrDefault("timeout") is { Length: > 0 } t ? t : alarm.TimeoutSeconds.ToString());
         return a;
     }

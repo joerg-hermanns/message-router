@@ -633,7 +633,7 @@ pop-up and, with [Pushover](#forwarding-to-pushover), a push message on the phon
 status of the sensor, and any characters in the sensor message are safe.
 
 ```
-prtg --to "@it" --status "%laststatus" --device "%device" --sensor "%shortname" --link "%linksensor" --message "%message"
+prtg --to "@it" --status "%status" --device "%device" --sensor "%shortname" --link "%linksensor" --message "%message"
 ```
 
 **[Step-by-step guide: alarms from PRTG](docs/PRTG.md)** – installation on the PRTG server, notification template, approval,

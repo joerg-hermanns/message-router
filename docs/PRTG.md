@@ -23,7 +23,7 @@ This is the way *from* PRTG. The other direction – PRTG watches the Message Ro
 
 - **PRTG Network Monitor** installed on your own Windows server (64 bit). *PRTG Hosted Monitor* has no *Execute Program*
   notification.
-- **`mrsend.exe` 1.6.2** or newer (command `prtg`). The Message Router server may be older; the push on the phone needs
+- **`mrsend.exe` 1.6.3** or newer (1.6.2 does not show that an alarm has ended). The Message Router server may be older; the push on the phone needs
   server 1.6.0.
 - The PRTG core server reaches the Message Router server on **UDP 47800**, and its clock is right (within 10 minutes).
 - A [group](../README.md#groups) for the recipients, e.g. `@it`, or their user names (UPN).
@@ -68,7 +68,7 @@ and switch on **Execute Program**:
 **Parameters** – one line; only `@it` has to be changed:
 
 ```
-prtg --to "@it" --status "%laststatus" --device "%device" --host "%host" --sensor "%shortname" --group "%group" --value "%lastvalue" --down "%down" --since "%since" --link "%linksensor" --message "%message"
+prtg --to "@it" --status "%status" --device "%device" --host "%host" --sensor "%shortname" --group "%group" --value "%lastvalue" --down "%down" --since "%since" --link "%linksensor" --message "%message"
 ```
 
 PRTG replaces the words with `%` by the values of the sensor. Two rules:
@@ -109,7 +109,7 @@ set on a group, device or sensor only there. On the tab **Notification Triggers*
 |---|---|
 | Failure | When sensor status is **Down** for at least **60** seconds, perform **Message Router** |
 | Reminder (optional) | When sensor status is **Down** for at least **900** seconds, perform **Message Router** and repeat every **60** minutes |
-| Recovery | When sensor status is no longer **Down**, perform **Message Router** |
+| Recovery | When sensor status is no longer **Down**, perform **Message Router**. The message says *Down ended (now: Up)* |
 | Warnings (optional) | a second state trigger for **Warning**, for example with a delay of 600 seconds |
 
 The first three rows are one state trigger. One template is enough for all of them, because the message follows the
@@ -129,10 +129,10 @@ No setting in PRTG is needed for this:
 | Down, Down (Partial) | HIGH | LOW, MEDIUM, HIGH | normal, silent during the quiet hours of the phone |
 | Warning, Unusual | MEDIUM | LOW, MEDIUM | normal |
 | Up, Paused, Down (Acknowledged) | LOW | LOW | without a sound |
-| any, with `--severity CRITICAL` | CRITICAL | always | with high priority, also during the quiet hours |
+| any, with `--severity CRITICAL` (all-clear: `--severity-ended`) | CRITICAL | always | with high priority, also during the quiet hours |
 
 With *HIGH and higher* a user gets failures but **no recovery** on the phone, because *Up* is LOW. Who wants both needs
-*LOW – all messages*, or a separate template for the recovery with `--severity HIGH`.
+*LOW – all messages*, or the option `--severity-ended HIGH` in the parameters.
 
 If alarms should wake somebody at night, use a template with `--severity CRITICAL` ([example](#examples)). On the PC
 CRITICAL also plays the alarm sound and is shown even during *Silence for …*.
@@ -153,6 +153,13 @@ CRITICAL also plays the alarm sound and is shown even during *Silence for …*.
 | Up | LOW | green | 5 minutes |
 | Paused | LOW | gray | 5 minutes |
 
+When a problem ends, title and first line say so, together with the status now:
+
+| `%status` | Title | Severity |
+|---|---|---|
+| Down ended (now: Up) | `DOWN ENDED (now: Up): SRV-FILE01 - Disk C:` | LOW |
+| Down ended (now: Warning) | `DOWN ENDED (now: Warning): SRV-FILE01 - Disk C:` | MEDIUM |
+
 English and German status names are recognized. In other languages every status counts as MEDIUM; set `--severity` then.
 
 ## Options of `mrsend prtg`
@@ -160,7 +167,7 @@ English and German status names are recognized. In other languages every status 
 | Option | PRTG placeholder | Meaning |
 |---|---|---|
 | `--to` | – | **required:** `@group` and/or UPN, several separated by commas |
-| `--status` | `%laststatus` | current status; decides on title, severity and color. `%status` (previous and current status) also works, e.g. for PRTG before 20.1.57 |
+| `--status` | `%status` | previous and current status; decides on title, severity and color. Do not use `%laststatus`: it is only the current status, so *Down ended (now: Warning)* would look like a new warning |
 | `--device`, `--sensor` | `%device`, `%shortname` | in the title and the text (`%name` = sensor name including the type) |
 | `--host` | `%host` | address of the device, in parentheses |
 | `--group` | `%group` | group in PRTG |
@@ -170,6 +177,7 @@ English and German status names are recognized. In other languages every status 
 | `--link` | `%linksensor` | link to the sensor |
 | `--message` | `%message` | message of the sensor, **last option**; longer than 3000 characters is cut |
 | `--severity` | – | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL` instead of the severity from the status |
+| `--severity-ended` | – | severity of the all-clear (*Down ended …*, *Up*); without it `--severity` applies to the all-clear, too |
 | `--timeout` | – | display time in seconds, `0` = until confirmed, instead of the one from the status |
 | `--from` | – | sender shown in the message, default `PRTG` |
 | `--log` | – | other log file |
@@ -189,17 +197,17 @@ group of that team. Several recipients in one template: `--to "@network,anna@exa
 **Night duty** – a template *Message Router CRITICAL* for the most important systems:
 
 ```
-prtg --to "@oncall" --severity CRITICAL --status "%laststatus" --device "%device" --host "%host" --sensor "%shortname" --value "%lastvalue" --down "%down" --link "%linksensor" --message "%message"
+prtg --to "@oncall" --severity CRITICAL --severity-ended LOW --status "%status" --device "%device" --host "%host" --sensor "%shortname" --value "%lastvalue" --down "%down" --link "%linksensor" --message "%message"
 ```
 
-Do not use it for the recovery; the normal template is meant for that. A *schedule* in the template can limit it to the night.
+`--severity-ended LOW` keeps the all-clear from arriving as CRITICAL with the alarm sound. A *schedule* in the template can limit it to the night.
 
 **Escalation** – perform *Message Router* at once and *Message Router CRITICAL* after 15 minutes, in the same state trigger.
 
 **Short message** without details:
 
 ```
-prtg --to "@it" --status "%laststatus" --device "%device" --sensor "%shortname" --message "%message"
+prtg --to "@it" --status "%status" --device "%device" --sensor "%shortname" --message "%message"
 ```
 
 ## Troubleshooting
@@ -229,6 +237,8 @@ opened as administrator; a more convenient place is for example `--log "C:\Progr
 | log: *unknown option* | option misspelled in the parameters |
 | log: *--to missing* | `--to` is missing or stands after `--message` |
 | pop-up arrives, phone stays silent | Pushover off, no key, *From severity* higher than the severity of the alarm (table in [step 5](#5-push-on-the-phone)), or quiet hours of the phone. The details of a message in the web admin show the Pushover state per user |
+| the end of an alarm looks like a new alarm | `--status "%laststatus"` in the parameters: change it to `%status`, and `mrsend.exe` must be 1.6.3 or newer |
+| the all-clear arrives as CRITICAL | `--severity CRITICAL` without `--severity-ended LOW` |
 | every alarm is MEDIUM | `--status` is missing, or PRTG uses a language other than English or German |
 | too many messages | longer delay in the trigger, no repetition, dependencies in PRTG (a failed router pauses the devices behind it) |
 
