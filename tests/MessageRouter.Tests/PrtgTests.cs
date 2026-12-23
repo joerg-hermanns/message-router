@@ -76,6 +76,19 @@ public sealed class PrtgTests
         Assert.DoesNotContain("%", a.Text);
     }
 
+    /// <summary>Many alarms at once: each mrsend process has its own FileLog on the same file.</summary>
+    [Fact]
+    public void ParallelWritersLoseNoLogLine()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"mrlog-{Guid.NewGuid():N}.log");
+        try
+        {
+            Parallel.For(0, 8, i => { var log = new FileLog(file) { Shared = true }; for (int n = 0; n < 10; n++) log.Info($"{i}/{n}"); });
+            Assert.Equal(80, File.ReadAllLines(file).Distinct().Count());
+        }
+        finally { File.Delete(file); }
+    }
+
     [Fact]
     public void LongMessagesAreCutAndAnEmptyCallStillGivesAText()
     {

@@ -301,8 +301,8 @@ internal static class Sender
 
     /// <summary>The log file: --log, else for "prtg" mrsend.log in the data folder, else none.</summary>
     private static ILog LogFor(Args a, SenderConfig cfg, bool always) =>
-        a.Value("--log") is { Length: > 0 } f ? new FileLog(Path.GetFullPath(Environment.ExpandEnvironmentVariables(f)), maxBytes: 1024 * 1024, keep: 2)
-        : always ? new FileLog(Path.Combine(cfg.DataDir, "mrsend.log"), maxBytes: 1024 * 1024, keep: 2) : NullLog.Instance;
+        a.Value("--log") is { Length: > 0 } f ? new FileLog(Path.GetFullPath(Environment.ExpandEnvironmentVariables(f)), maxBytes: 1024 * 1024, keep: 2) { Shared = true }
+        : always ? new FileLog(Path.Combine(cfg.DataDir, "mrsend.log"), maxBytes: 1024 * 1024, keep: 2) { Shared = true } : NullLog.Instance;
 
     // ------------------------------------------------------------------------------------------ PRTG
     /// <summary>Internal marker: the arguments come from "mrsend prtg".</summary>

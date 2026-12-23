@@ -36,6 +36,11 @@ public sealed class FileLog : ILog
     private readonly long _maxBytes;
     private readonly int _keep;
     private readonly object _lock = new();
+    /// <summary>
+    /// Several processes write this file (mrsend: one process per alarm): when another one has it open, try again
+    /// for up to about half a second instead of dropping the line.
+    /// </summary>
+    public bool Shared { get; init; }
     /// <summary>Entries below this level are discarded (can be changed at run time, e.g. "debug" switched on).</summary>
     public LogLevel MinLevel { get; set; }
     /// <summary>Also write every line to the console (server command line / foreground mode).</summary>
@@ -75,13 +80,18 @@ public sealed class FileLog : ILog
             if (Console) System.Console.WriteLine(line);
             if (_path != null)
             {
-                try
+                for (int attempt = 1; ; attempt++)
                 {
-                    Rotate();
-                    File.AppendAllText(_path, line + Environment.NewLine, Encoding.ASCII);
+                    try
+                    {
+                        Rotate();
+                        File.AppendAllText(_path, line + Environment.NewLine, Encoding.ASCII);
+                    }
+                    catch (IOException) when (Shared && attempt < 50) { Thread.Sleep(10); continue; }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    break;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
             }
         }
         Written?.Invoke(level, text);
