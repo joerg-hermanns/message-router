@@ -11,3 +11,5 @@ TestResults/
 *.key
 *.pin
 .claude/
+*.pfx
+certificates/

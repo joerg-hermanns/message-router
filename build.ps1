@@ -12,8 +12,9 @@
 #>
 param([switch]$NoTest, [string]$Out = (Join-Path $PSScriptRoot 'dist'), [string]$SigningKey)
 $ErrorActionPreference = 'Stop'
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-if (-not $dotnet -and (Test-Path "$env:USERPROFILE\.dotnet\dotnet.exe")) { $dotnet = "$env:USERPROFILE\.dotnet\dotnet.exe" }
+# the dotnet in the PATH may be a runtime without SDK
+$dotnet = @((Get-Command dotnet -ErrorAction SilentlyContinue).Source, "$env:USERPROFILE\.dotnet\dotnet.exe") |
+    Where-Object { $_ -and (Test-Path $_) -and (& $_ --list-sdks) } | Select-Object -First 1
 if (-not $dotnet) { throw '.NET 10 SDK not found (https://dotnet.microsoft.com/download)' }
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'; $env:DOTNET_NOLOGO = '1'
 
@@ -53,6 +54,8 @@ try {
         Write-Warning "No signing key ($SigningKey): MessageRouter.exe is not signed and cannot be offered as a client update."
     }
     Copy-Item (Join-Path $PSScriptRoot 'executor\send-popup.ps1') $Out
+    Copy-Item (Join-Path $PSScriptRoot 'tools\sign.ps1') $Out
+    Copy-Item (Join-Path $PSScriptRoot 'tools\new-signing-certificate.ps1') $Out
     Copy-Item (Join-Path $PSScriptRoot 'install-server.ps1') $Out
     Copy-Item (Join-Path $PSScriptRoot 'install-client.ps1') $Out
     Copy-Item (Join-Path $PSScriptRoot 'install-client.cmd') $Out

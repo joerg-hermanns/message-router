@@ -22,7 +22,7 @@ confirmation are recorded per client. Messages are sent with a separate command 
 **Contents:** [Components](#components) · [Requirements](#requirements) · [Server](#server-installation) ·
 [Web admin](#web-admin) · [DNS](#dns) · [Clients](#clients) ·
 [Approving](#approving-clients-and-senders) · [Groups](#groups) · [Sending](#sending-messages) ·
-[MailRouter Executor](#mailrouter-executor) · [Alarms from PRTG](docs/PRTG.md) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Pushover](#forwarding-to-pushover) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Server commands](#server-commands) ·
+[MailRouter Executor](#mailrouter-executor) · [Alarms from PRTG](docs/PRTG.md) · [Alarm sound](#alarm-sound) · [Support mail](#send-logfile-to-support) · [Pushover](#forwarding-to-pushover) · [Daily report](#daily-report) · [Monitoring](#monitoring-with-prtg) · [Signing](#signing-the-programs-with-your-own-certificate) · [Server commands](#server-commands) ·
 [Security](#security) · [Protocol](#protocol) · [Building](#building-and-tests) · [Troubleshooting](#troubleshooting)
 
 How it works inside – architecture, trust model, the UDP protocol byte by byte, delivery engine, storage and
@@ -40,6 +40,7 @@ as pop-up and push message is described step by step in **[Alarms from PRTG](doc
 | `install-client.cmd` / `.ps1` / `.json` | installs / updates the client for the logged-on user (no administrator rights) |
 | `mrsend.exe` | sends messages (command line, for scripts, MailRouter Executor and [PRTG](docs/PRTG.md)) |
 | `send-popup.ps1` | script for MailRouter Executor: turns a mail into a pop-up message |
+| `sign.ps1`, `new-signing-certificate.ps1` | signs the EXE files with your own certificate, e.g. for the virus scanner ([Signing](#signing-the-programs-with-your-own-certificate)) |
 | `MessageRouter.json`, `mrsend.json` | example settings for the client and the send tool |
 
 All three EXE files are self-contained (.NET 10 included) – nothing has to be installed on servers or clients.
@@ -854,6 +855,74 @@ the publisher. Create your own key with `keygen` and put its public key into `Tr
 
 Clients 1.3.0 do not check the signature yet; from 1.3.1 on it is required.
 
+## Signing the programs with your own certificate
+
+The EXE files are not signed with a Windows code signing certificate (Authenticode). You can sign them with **your own
+certificate** and then allow that certificate in your virus scanner, AppLocker or WDAC. This way you only trust your
+own CA. (This is independent of the [release signature](#release-signature), which protects the client update.)
+
+1. **Get a certificate** (once):
+   - *With a company CA (Active Directory Certificate Services):* request a certificate from the "Code Signing"
+     template, e.g. in `certmgr.msc` under *Personal → All Tasks → Request New Certificate*.
+   - *Without a CA:* this script creates a small CA and a signing certificate for you, valid for 10 years:
+
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\new-signing-certificate.ps1 -Name "My Company"
+     ```
+2. **Sign the programs** – in the folder with the EXE files, or in the source tree as `.\tools\sign.ps1` after
+   `build.ps1` (signs the files in `dist`):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\sign.ps1
+   ```
+3. **Allow it in the virus scanner:** add the signing certificate or its thumbprint as a trusted publisher.
+   `new-signing-certificate.ps1` puts it at `certificates\Signing.cer`.
+4. **Make Windows trust the CA:** machines in the domain already trust a company CA. Distribute `certificates\CA.cer`
+   by group policy under *Computer Configuration → Policies → Windows Settings → Security Settings → Public Key
+   Policies → Trusted Root Certification Authorities*, or on a single machine as administrator:
+
+   ```powershell
+   Import-Certificate -FilePath .\certificates\CA.cer -CertStoreLocation Cert:\LocalMachine\Root
+   ```
+5. Install as usual ([server](#server-installation), [clients](#clients)). **Sign first, then install:** the server
+   offers the `MessageRouter.exe` it was given, and a client only updates to a *newer version*. Clients that already run
+   this version do not fetch the signed file.
+
+Repeat step 2 for every new version. Anyone who can use the signing key can sign programs that your virus scanner
+trusts, so protect the account it is stored under.
+
+| Option of `sign.ps1` | Meaning |
+|---|---|
+| `-Path <folder or EXE>` | other files than those next to the script / in `dist` |
+| `-Thumbprint 1A2B…` | which certificate, if the certificate store holds several |
+| `-PfxFile my.pfx` | certificate from a PFX file (asks for the password) |
+| `-TimestampServer <URL>` | default `http://timestamp.digicert.com` (only a hash is sent). `none` = no timestamp, e.g. without internet access; the signature then expires together with the certificate |
+| `-SigningKey <file>` | release signing key, see below (default as in `build.ps1`) |
+| `-IncludeClient` | sign `MessageRouter.exe` although its release signature cannot be renewed |
+
+**The client is special.** Signing changes `MessageRouter.exe`, so `MessageRouter.exe.sig` does not fit any more and the
+clients would refuse the file as an update.
+
+- *You build Message Router yourself and have the release signing key:* run `sign.ps1` from the source tree. It checks
+  the old `.sig`, signs the EXE and renews the `.sig`. Everything works as before.
+- *You use a downloaded release:* `sign.ps1` signs the server and `mrsend.exe` and leaves the client alone, so the
+  client update keeps working. With `-IncludeClient` it signs the client too and removes the `.sig`. Distribute that
+  file yourself, set `"autoUpdate": false` on those clients (an update from the server would bring the unsigned
+  original back) and install the server from a folder with the original files.
+
+**Certificate on a YubiKey or smart card:** `sign.ps1` finds it as soon as Windows lists it in `certmgr.msc` under
+*Personal → Certificates*, and Windows asks for the PIN, possibly once per file. A YubiKey needs the
+[YubiKey Smart Card Minidriver](https://www.yubico.com/support/download/smart-card-drivers-tools/). Slot 9C (*Digital
+Signature*) usually asks for the PIN for every signature; the driver supports such keys from firmware 5.2.7 on, but only
+after you switch it on once as administrator:
+
+```powershell
+reg add HKLM\SOFTWARE\Yubico\ykmd /v SupportAlwaysPin /t REG_DWORD /d 1 /f
+```
+
+Then restart Windows, plug the YubiKey in again and wait a few seconds. Run `sign.ps1` under your own account, not in a
+window started as a different user.
+
 ## Server commands
 
 ```powershell
@@ -928,6 +997,7 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 .\build.ps1            # runs the tests, then publishes the three EXE files and the examples into .\dist
                        # (JSON settings already edited in .\dist are kept)
 .\build.ps1 -NoTest
+.\tools\sign.ps1       # optional: sign the EXE files in .\dist with your own certificate
 dotnet test tests\MessageRouter.Tests
 ```
 

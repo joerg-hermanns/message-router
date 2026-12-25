@@ -39,7 +39,7 @@ when it was closed, and closes it on the user's other computers once the user co
 | **Client** | `src/MessageRouter.Client` -> `MessageRouter.exe` (WinForms, assembly name `MessageRouter`, so its `OriginalFilename` is `MessageRouter.dll`) | per logged-on user, tray icon, portable (no installer needed) | registers the user, shows popups, reports arrival and confirmation, optional sending, self update |
 | **Sender CLI** | `src/MessageRouter.Send` -> `mrsend.exe` | on demand (scripts, monitoring, the MailRouter executor) | registers as a *sender*, sends messages, queries delivery state |
 | **Shared library** | `src/MessageRouter.Shared` | linked into all three | packet codec, crypto, protocol messages, `ServerLink`, DNS discovery, update signature, SMTP sender, markup, logging |
-| Scripts / tools | `install-server.ps1`, `install-client.ps1`/`.cmd`, `executor/send-popup.ps1`, `build.ps1`, `tools/sign-release.cs` | admin / build machine | installation, client roll-out, mail-to-popup bridge, build and release signing |
+| Scripts / tools | `install-server.ps1`, `install-client.ps1`/`.cmd`, `executor/send-popup.ps1`, `build.ps1`, `tools/sign-release.cs`, `tools/sign.ps1`, `tools/new-signing-certificate.ps1` | admin / build machine | installation, client roll-out, mail-to-popup bridge, build, release signing, Authenticode signing with an own certificate |
 
 All three programs are .NET 10 (`net10.0-windows`), published as self-contained single files by `build.ps1`.
 
@@ -842,6 +842,10 @@ still applies, so a forged record leads to *Server key mismatch*, not to a forei
 - The private key stays with the publisher (`%USERPROFILE%\.message-router\release-signing-key.pem` or
   `MR_SIGNING_KEY`); `build.ps1` signs `dist\MessageRouter.exe` if the key is present. The server never has it, so
   neither a file dropped into the update folder nor a compromised server can push a program to clients.
+- Authenticode (`tools/sign.ps1`, optional) changes the EXE and therefore its SHA-256. The script signs a copy, renews
+  the `.sig` with the release key (only if the old `.sig` was valid, so no foreign file gets a release signature) and
+  then replaces both files. Without the release key it leaves the client alone; `-IncludeClient` signs it and removes
+  the `.sig`.
 
 ### 7.2 Offering an update (`UpdateStore.cs`)
 
